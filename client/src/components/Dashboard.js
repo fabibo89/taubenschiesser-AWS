@@ -28,13 +28,90 @@ import {
   Refresh as RefreshIcon,
   PlayCircleOutline as StartIcon,
   PauseCircleOutline as PauseIcon2,
-  WaterDrop as WaterDropIcon
+  WaterDrop as WaterDropIcon,
+  GpsFixed as LaserIcon,
+  VolumeUp as AudioIcon,
+  FlashOn as FlashIcon,
+  GppGood as SafeIcon,
+  GppBad as ArmedIcon
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { useSocket } from '../contexts/SocketContext';
 import axios from 'axios';
 import Chart from 'react-apexcharts';
 import { formatWaitChipLine } from '../utils/waitDisplay';
+
+const SHOOT_MODALITIES = [
+  { key: 'water', label: 'Wasser', color: '#0288d1', Icon: WaterDropIcon, enabled: (ts) => ts.shootUseWater !== false },
+  { key: 'laser', label: 'Laser', color: '#2e7d32', Icon: LaserIcon, enabled: (ts) => ts.shootUseLaser !== false },
+  { key: 'audio', label: 'Audio', color: '#1565c0', Icon: AudioIcon, enabled: (ts) => !!ts.shootUseAudio },
+  { key: 'flash', label: 'Blitz', color: '#ef6c00', Icon: FlashIcon, enabled: (ts) => !!ts.shootUseFlash },
+];
+
+function modalityTooltip(label, enabled, armed) {
+  if (!enabled) return `${label}: aus`;
+  if (!armed) return `${label}: an, Gerät ist sicher`;
+  return `${label}: aktiv`;
+}
+
+function modalityCircleSx(enabled, armed, color) {
+  if (!enabled) {
+    return { bgcolor: 'action.hover', color: 'text.disabled' };
+  }
+  if (!armed) {
+    return { bgcolor: 'warning.light', color: 'warning.dark' };
+  }
+  return { bgcolor: color, color: '#fff' };
+}
+
+const ShootStatusIcons = ({ device }) => {
+  const ts = device.taubenschiesser || {};
+  const armed = !!device.monitorArmed;
+
+  return (
+    <Box display="flex" alignItems="center" gap={0.75} mb={2} flexWrap="wrap">
+      <Tooltip title={armed ? 'Scharf — Schuss bei Erkennung' : 'Sicher — es wird nicht geschossen'}>
+        <Box
+          aria-label={armed ? 'Scharf' : 'Sicher'}
+          sx={{
+            width: 28,
+            height: 28,
+            borderRadius: '50%',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            bgcolor: armed ? 'error.main' : 'success.main',
+            color: '#fff',
+          }}
+        >
+          {armed ? <ArmedIcon sx={{ fontSize: 18 }} /> : <SafeIcon sx={{ fontSize: 18 }} />}
+        </Box>
+      </Tooltip>
+      <Box sx={{ width: 8 }} />
+      {SHOOT_MODALITIES.map(({ key, label, color, Icon, enabled }) => {
+        const on = enabled(ts);
+        return (
+          <Tooltip key={key} title={modalityTooltip(label, on, armed)}>
+            <Box
+              aria-label={modalityTooltip(label, on, armed)}
+              sx={{
+                width: 28,
+                height: 28,
+                borderRadius: '50%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                ...modalityCircleSx(on, armed, color),
+              }}
+            >
+              <Icon sx={{ fontSize: 16 }} />
+            </Box>
+          </Tooltip>
+        );
+      })}
+    </Box>
+  );
+};
 
 // Helper component for stream display
 const StreamDisplay = ({ streamUrl, isLoading, loadTimeoutRef, setIsLoading, toggleStream, cameraName, isMjpeg = false, imageRef = null }) => {
@@ -418,6 +495,8 @@ const DeviceCard = React.memo(({
             </Tooltip>
           </Box>
         </Box>
+
+        <ShootStatusIcons device={device} />
 
         {device.liveTelemetry?.watertank === false && (
           <Alert severity="error" sx={{ mb: 2, py: 0.5 }}>

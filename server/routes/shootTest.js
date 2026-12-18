@@ -9,8 +9,14 @@ const { buildShootCommand } = require('../utils/shootCommand');
 const { calculateAngleAdjustment, resolveAxisFov } = require('../utils/angleHelper');
 const {
   normalizeLaserZone,
+  normalizeAudioZone,
+  normalizeFlashZone,
   isLaserRestrictionActive,
-  isBirdInZone
+  isAudioZoneActive,
+  isFlashZoneActive,
+  resolveShootUseLaser,
+  resolveShootUseAudio,
+  resolveShootUseFlash
 } = require('../utils/laserZone');
 const axios = require('axios');
 const path = require('path');
@@ -139,57 +145,74 @@ function pickTargetBird(detection) {
 
 function resolveZoneAvailability(device, routeCoordinate, targetBird, zoomFactor, imageInfo, waypointIndex = null) {
   const taub = device.taubenschiesser || {};
+  const globalWater = taub.shootUseWater !== false;
   const globalLaser = taub.shootUseLaser !== false;
   const globalAudio = !!taub.shootUseAudio;
+  const globalFlash = !!taub.shootUseFlash;
   const zone = normalizeLaserZone(routeCoordinate?.laserZone);
+  const audioZone = normalizeAudioZone(routeCoordinate?.audioZone);
+  const flashZone = normalizeFlashZone(routeCoordinate?.flashZone);
   const laserRestrictionActive = isLaserRestrictionActive(zone);
+  const audioRestrictionActive = isAudioZoneActive(audioZone);
+  const flashRestrictionActive = isFlashZoneActive(flashZone);
 
-  let laserAllowed = false;
+  const laserAllowed = resolveShootUseLaser(
+    taub, routeCoordinate, targetBird, zoomFactor, imageInfo
+  );
   let laserReason = null;
-  if (!globalLaser) {
-    laserReason = 'Laser global deaktiviert';
-  } else if (!laserRestrictionActive) {
-    laserAllowed = true;
-  } else if (!targetBird?.bbox) {
-    laserReason = 'Keine Vogel-Bounding-Box für Zonenprüfung';
-  } else {
-    const origW = imageInfo?.original_size?.width;
-    const origH = imageInfo?.original_size?.height;
-    if (!origW || !origH) {
-      laserReason = 'Keine Bildgröße für Zonenprüfung';
-    } else if (isBirdInZone(targetBird, zone, zoomFactor, origW, origH)) {
-      laserAllowed = true;
-    } else {
-      laserReason = 'Ziel außerhalb der Laser-Zone dieses Wegpunkts';
-    }
+  if (!laserAllowed) {
+    if (!globalLaser) laserReason = 'Laser global deaktiviert';
+    else if (!routeCoordinate) laserReason = 'Kein passender Wegpunkt für diese Position';
+    else if (!laserRestrictionActive) laserReason = 'Laser an diesem Wegpunkt deaktiviert';
+    else if (!targetBird?.bbox) laserReason = 'Keine Vogel-Bounding-Box für Zonenprüfung';
+    else laserReason = 'Ziel außerhalb der Laser-Zone dieses Wegpunkts';
   }
 
-  let audioAllowed = false;
+  const audioAllowed = resolveShootUseAudio(
+    taub, routeCoordinate, targetBird, zoomFactor, imageInfo
+  );
   let audioReason = null;
-  if (!globalAudio) {
-    audioReason = 'Audio global deaktiviert';
-  } else if (!routeCoordinate) {
-    audioReason = 'Kein passender Wegpunkt für diese Position';
-  } else if (routeCoordinate.audioEnabled !== true) {
-    audioReason = 'Audio an diesem Wegpunkt deaktiviert';
-  } else {
-    audioAllowed = true;
+  if (!audioAllowed) {
+    if (!globalAudio) audioReason = 'Audio global deaktiviert';
+    else if (!routeCoordinate) audioReason = 'Kein passender Wegpunkt für diese Position';
+    else if (audioRestrictionActive) audioReason = 'Ziel außerhalb der Audio-Zone dieses Wegpunkts';
+    else audioReason = 'Audio an diesem Wegpunkt deaktiviert';
+  }
+
+  const flashAllowed = resolveShootUseFlash(
+    taub, routeCoordinate, targetBird, zoomFactor, imageInfo
+  );
+  let flashReason = null;
+  if (!flashAllowed) {
+    if (!globalFlash) flashReason = 'Blitz global deaktiviert';
+    else if (!routeCoordinate) flashReason = 'Kein passender Wegpunkt für diese Position';
+    else if (!flashRestrictionActive) flashReason = 'Blitz an diesem Wegpunkt deaktiviert';
+    else if (!targetBird?.bbox) flashReason = 'Keine Vogel-Bounding-Box für Zonenprüfung';
+    else flashReason = 'Ziel außerhalb der Blitz-Zone dieses Wegpunkts';
   }
 
   // Water has no zone; always allowed for shoot-test selection
   return {
-    water: { allowed: true, reason: null },
+    water: {
+      allowed: globalWater,
+      reason: globalWater ? null : 'Wasser global deaktiviert'
+    },
     laser: { allowed: laserAllowed, reason: laserReason, zoneActive: laserRestrictionActive },
-    audio: { allowed: audioAllowed, reason: audioReason },
+    audio: { allowed: audioAllowed, reason: audioReason, zoneActive: audioRestrictionActive },
+    flash: { allowed: flashAllowed, reason: flashReason, zoneActive: flashRestrictionActive },
     routeCoordinate: routeCoordinate
       ? {
           rotation: routeCoordinate.rotation,
           tilt: routeCoordinate.tilt,
           zoom: routeCoordinate.zoom,
-          audioEnabled: !!routeCoordinate.audioEnabled,
+          audioEnabled: !!routeCoordinate.audioEnabled || audioRestrictionActive,
           hasLaserZone: laserRestrictionActive,
+          hasAudioZone: audioRestrictionActive,
+          hasFlashZone: flashRestrictionActive,
           hasRouteImage: Boolean(routeCoordinate.image),
           laserZone: zone,
+          audioZone,
+          flashZone,
           waypointIndex: typeof waypointIndex === 'number' ? waypointIndex : null,
           waypointNumber: typeof waypointIndex === 'number' ? waypointIndex + 1 : null
         }
@@ -476,7 +499,8 @@ router.post('/execute', authenticateToken, async (req, res) => {
       mode = 'return', // 'return' | 'stay'
       useWater = true,
       useLaser = true,
-      useAudio = true
+      useAudio = true,
+      useFlash = true
     } = req.body || {};
 
     if (!detectionId) return res.status(400).json({ error: 'detectionId erforderlich' });
@@ -518,7 +542,8 @@ router.post('/execute', authenticateToken, async (req, res) => {
     const finalWater = useWater === true && availability.water.allowed;
     const finalLaser = useLaser === true && availability.laser.allowed;
     const finalAudio = useAudio === true && availability.audio.allowed;
-    const willShoot = finalWater || finalLaser || finalAudio;
+    const finalFlash = useFlash === true && availability.flash.allowed;
+    const willShoot = finalWater || finalLaser || finalAudio || finalFlash;
 
     const scanPose = applyInversion(device, pos.rotation, pos.tilt);
     const imgW = detection.image_info?.zoomed_size?.width
@@ -568,7 +593,8 @@ router.post('/execute', authenticateToken, async (req, res) => {
       const shootPayload = buildShootCommand(device.taubenschiesser, {
         useWater: finalWater,
         useLaser: finalLaser,
-        useAudio: finalAudio
+        useAudio: finalAudio,
+        useFlash: finalFlash
       });
       const User = require('../models/User');
       const user = await User.findById(device.owner);
@@ -588,6 +614,7 @@ router.post('/execute', authenticateToken, async (req, res) => {
           useWater: finalWater,
           useLaser: finalLaser,
           useAudio: finalAudio,
+          useFlash: finalFlash,
           duration: durationMs
         }
       });
@@ -609,14 +636,15 @@ router.post('/execute', authenticateToken, async (req, res) => {
       mode,
       finalWater,
       finalLaser,
-      finalAudio
+      finalAudio,
+      finalFlash
     });
 
     res.json({
       success: true,
       mode,
       availability,
-      applied: { water: finalWater, laser: finalLaser, audio: finalAudio },
+      applied: { water: finalWater, laser: finalLaser, audio: finalAudio, flash: finalFlash },
       steps
     });
   } catch (error) {

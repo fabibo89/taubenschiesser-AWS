@@ -102,6 +102,11 @@ const deviceSchema = new mongoose.Schema({
       min: 20,
       max: 500
     },
+    // Wasserpumpe beim Schuss. Fehlendes Feld = an (bisheriges Verhalten).
+    shootUseWater: {
+      type: Boolean,
+      default: true
+    },
     // Laser beim Schuss aktivieren
     shootUseLaser: {
       type: Boolean,
@@ -447,6 +452,34 @@ const deviceSchema = new mongoose.Schema({
         audioEnabled: {
           type: Boolean,
           default: false
+        },
+        /** Polygon: audio only when the bird center is inside. Absent = legacy whole-waypoint audioEnabled. */
+        audioZone: {
+          enabled: { type: Boolean, default: false },
+          audioEnabled: { type: Boolean, default: false },
+          shape: { type: String, enum: ['rect', 'quad', 'polygon'], default: 'polygon' },
+          x: { type: Number, min: 0, max: 1 },
+          y: { type: Number, min: 0, max: 1 },
+          width: { type: Number, min: 0.01, max: 1 },
+          height: { type: Number, min: 0.01, max: 1 },
+          points: [{
+            x: { type: Number, min: 0, max: 1 },
+            y: { type: Number, min: 0, max: 1 }
+          }]
+        },
+        /** Polygon: flash only when the bird center is inside. Absent = flash on the whole frame if global flash is on. */
+        flashZone: {
+          enabled: { type: Boolean, default: false },
+          flashEnabled: { type: Boolean, default: false },
+          shape: { type: String, enum: ['rect', 'quad', 'polygon'], default: 'polygon' },
+          x: { type: Number, min: 0, max: 1 },
+          y: { type: Number, min: 0, max: 1 },
+          width: { type: Number, min: 0.01, max: 1 },
+          height: { type: Number, min: 0.01, max: 1 },
+          points: [{
+            x: { type: Number, min: 0, max: 1 },
+            y: { type: Number, min: 0, max: 1 }
+          }]
         },
         laserZone: {
           enabled: { type: Boolean, default: false },

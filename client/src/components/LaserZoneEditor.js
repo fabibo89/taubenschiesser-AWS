@@ -10,18 +10,23 @@ import {
   FormControlLabel,
   Checkbox,
   Alert,
-  Divider
 } from '@mui/material';
 import {
   DEFAULT_POLYGON_POINTS,
+  FULL_FRAME_POINTS,
   normalizeLaserZone,
+  normalizeAudioZone,
+  normalizeFlashZone,
   getZoomCropRect,
   updatePointAtIndex,
   insertPointOnEdge,
   removePointAtIndex,
   buildLaserZonePayload,
+  buildAudioZonePayload,
+  buildFlashZonePayload,
   hitTestVertexIndex,
   hitTestEdge,
+  zoneColor,
   MIN_POLYGON_POINTS,
   MAX_POLYGON_POINTS
 } from '../utils/laserZone';
@@ -31,12 +36,20 @@ const SELECTED_HANDLE_SIZE = 14;
 const VERTEX_HIT_PX = 20;
 const EDGE_HIT_PX = 14;
 
+const ZONE_TARGETS = [
+  { id: 'laser', label: 'Laser' },
+  { id: 'audio', label: 'Audio' },
+  { id: 'flash', label: 'Blitz' }
+];
+
 const LaserZoneEditor = ({
   open,
   onClose,
   image,
   zoom = 1,
   laserZone,
+  audioZone,
+  flashZone,
   audioEnabled: audioEnabledProp = false,
   routePointIndex,
   onSave
@@ -46,7 +59,11 @@ const LaserZoneEditor = ({
   const canvasRef = useRef(null);
   const [laserEnabled, setLaserEnabled] = useState(true);
   const [audioEnabled, setAudioEnabled] = useState(false);
-  const [points, setPoints] = useState(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
+  const [flashEnabled, setFlashEnabled] = useState(false);
+  const [editTarget, setEditTarget] = useState('laser');
+  const [laserPoints, setLaserPoints] = useState(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
+  const [audioPoints, setAudioPoints] = useState(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
+  const [flashPoints, setFlashPoints] = useState(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
   const [layout, setLayout] = useState({ width: 0, height: 0, naturalWidth: 0, naturalHeight: 0 });
   const [draggingIndex, setDraggingIndex] = useState(null);
   const [selectedIndex, setSelectedIndex] = useState(null);
@@ -83,21 +100,45 @@ const LaserZoneEditor = ({
     }
   }, []);
 
+  const points = editTarget === 'audio' ? audioPoints : editTarget === 'flash' ? flashPoints : laserPoints;
+  const setPoints = editTarget === 'audio' ? setAudioPoints : editTarget === 'flash' ? setFlashPoints : setLaserPoints;
+  const activeEnabled = editTarget === 'audio' ? audioEnabled : editTarget === 'flash' ? flashEnabled : laserEnabled;
+
   useEffect(() => {
     if (!open) return;
     const normalized = normalizeLaserZone(laserZone);
     if (normalized) {
       setLaserEnabled(normalized.laserEnabled);
-      setPoints(normalized.points.map((p) => ({ ...p })));
+      setLaserPoints(normalized.points.map((p) => ({ ...p })));
     } else {
-      setLaserEnabled(true);
-      setPoints(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
+      setLaserEnabled(false);
+      setLaserPoints(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
     }
+
+    const audioNorm = normalizeAudioZone(audioZone);
+    if (audioNorm) {
+      setAudioEnabled(audioNorm.enabled);
+      setAudioPoints(audioNorm.points.map((p) => ({ ...p })));
+    } else if (audioEnabledProp === true || laserZone?.audioEnabled === true) {
+      setAudioEnabled(true);
+      setAudioPoints(FULL_FRAME_POINTS.map((p) => ({ ...p })));
+    } else {
+      setAudioEnabled(false);
+      setAudioPoints(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
+    }
+
+    const flashNorm = normalizeFlashZone(flashZone);
+    if (flashNorm) {
+      setFlashEnabled(flashNorm.enabled);
+      setFlashPoints(flashNorm.points.map((p) => ({ ...p })));
+    } else {
+      setFlashEnabled(false);
+      setFlashPoints(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
+    }
+
     setSelectedIndex(null);
-    setAudioEnabled(
-      audioEnabledProp === true || laserZone?.audioEnabled === true
-    );
-  }, [open, laserZone, audioEnabledProp]);
+    setEditTarget('laser');
+  }, [open, laserZone, audioZone, flashZone, audioEnabledProp]);
 
   const measureLayout = useCallback(() => {
     const img = imgRef.current;
@@ -143,8 +184,8 @@ const LaserZoneEditor = ({
       y: normY * canvas.height
     });
 
-    const addPolygonPath = () => {
-      points.forEach((point, index) => {
+    const addPolygonPath = (poly) => {
+      poly.forEach((point, index) => {
         const p = toPx(point.x, point.y);
         if (index === 0) ctx.moveTo(p.x, p.y);
         else ctx.lineTo(p.x, p.y);
@@ -152,33 +193,41 @@ const LaserZoneEditor = ({
       ctx.closePath();
     };
 
-    if (laserEnabled) {
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    const drawZone = (poly, kind, editing) => {
+      if (!poly || poly.length < 3) return;
+      const color = zoneColor(kind);
+      if (editing) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+        ctx.beginPath();
+        ctx.rect(0, 0, canvas.width, canvas.height);
+        addPolygonPath(poly);
+        ctx.fill('evenodd');
+      }
       ctx.beginPath();
-      ctx.rect(0, 0, canvas.width, canvas.height);
-      addPolygonPath();
-      ctx.fill('evenodd');
-
-      ctx.beginPath();
-      addPolygonPath();
-      ctx.fillStyle = 'rgba(76, 175, 80, 0.25)';
+      addPolygonPath(poly);
+      ctx.fillStyle = color.fill;
       ctx.fill();
-      ctx.strokeStyle = 'rgba(76, 175, 80, 0.95)';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = color.stroke;
+      ctx.lineWidth = editing ? 2.5 : 1.5;
       ctx.stroke();
-
-      points.forEach((point, index) => {
+      if (!editing) return;
+      poly.forEach((point, index) => {
         const p = toPx(point.x, point.y);
         const isSelected = index === selectedIndex || index === draggingIndex;
         const size = isSelected ? SELECTED_HANDLE_SIZE : HANDLE_SIZE;
         const half = size / 2;
-        ctx.fillStyle = isSelected ? '#c8e6c9' : '#fff';
-        ctx.strokeStyle = isSelected ? '#1b5e20' : 'rgba(76, 175, 80, 1)';
+        ctx.fillStyle = isSelected ? '#fff' : '#fff';
+        ctx.strokeStyle = color.stroke;
         ctx.lineWidth = isSelected ? 2.5 : 2;
         ctx.fillRect(p.x - half, p.y - half, size, size);
         ctx.strokeRect(p.x - half, p.y - half, size, size);
       });
-    }
+    };
+
+    if (laserEnabled && editTarget !== 'laser') drawZone(laserPoints, 'laser', false);
+    if (audioEnabled && editTarget !== 'audio') drawZone(audioPoints, 'audio', false);
+    if (flashEnabled && editTarget !== 'flash') drawZone(flashPoints, 'flash', false);
+    if (activeEnabled) drawZone(points, editTarget, true);
 
     const crop = getZoomCropRect(zoom);
     const c0 = toPx(crop.x, crop.y);
@@ -190,7 +239,7 @@ const LaserZoneEditor = ({
     ctx.lineWidth = 2;
     ctx.strokeRect(c0.x, c0.y, cw, ch);
     ctx.restore();
-  }, [laserEnabled, points, layout, zoom, selectedIndex, draggingIndex]);
+  }, [laserEnabled, audioEnabled, flashEnabled, laserPoints, audioPoints, flashPoints, points, editTarget, activeEnabled, layout, zoom, selectedIndex, draggingIndex]);
 
   useEffect(() => {
     drawCanvas();
@@ -213,10 +262,10 @@ const LaserZoneEditor = ({
       window.removeEventListener('pointerup', endDrag);
       window.removeEventListener('pointercancel', endDrag);
     };
-  }, [clientToNormRaw, endDrag]);
+  }, [clientToNormRaw, endDrag, setPoints]);
 
   const handlePointerDown = (event) => {
-    if (!laserEnabled) return;
+    if (!activeEnabled) return;
     const bounds = getCanvasBounds();
     if (!bounds) return;
 
@@ -257,19 +306,20 @@ const LaserZoneEditor = ({
   };
 
   const handleSave = () => {
-    const zone = buildLaserZonePayload(laserEnabled, points);
-    if (!zone && !audioEnabled) {
-      onSave({ laserZone: null, audioEnabled: false });
-      return;
-    }
-    onSave({ laserZone: zone, audioEnabled });
+    onSave({
+      laserZone: buildLaserZonePayload(laserEnabled, laserPoints),
+      audioEnabled,
+      audioZone: buildAudioZonePayload(audioEnabled, audioPoints),
+      flashZone: buildFlashZonePayload(flashEnabled, flashPoints)
+    });
   };
 
   const handleClearAll = () => {
     setLaserEnabled(false);
     setAudioEnabled(false);
+    setFlashEnabled(false);
     setSelectedIndex(null);
-    onSave({ laserZone: null, audioEnabled: false });
+    onSave({ laserZone: null, audioEnabled: false, audioZone: null, flashZone: null });
   };
 
   return (
@@ -279,7 +329,8 @@ const LaserZoneEditor = ({
       </DialogTitle>
       <DialogContent>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Punkte ziehen · Kante anklicken = Punkt hinzufügen · Rechtsklick auf Punkt = entfernen (min. {MIN_POLYGON_POINTS}).
+          Zone wählen, Punkte ziehen · Kante anklicken = Punkt hinzufügen · Rechtsklick auf Punkt = entfernen (min. {MIN_POLYGON_POINTS}).
+          Grün = Laser, Blau = Audio, Gelb = Blitz.
         </Typography>
         {!image && (
           <Alert severity="warning" sx={{ mb: 2 }}>
@@ -320,7 +371,7 @@ const LaserZoneEditor = ({
                   left: 0,
                   width: layout.width || '100%',
                   height: layout.height || '100%',
-                  cursor: draggingIndex != null ? 'grabbing' : (laserEnabled ? 'crosshair' : 'default'),
+                  cursor: draggingIndex != null ? 'grabbing' : (activeEnabled ? 'crosshair' : 'default'),
                   touchAction: 'none'
                 }}
                 onPointerDown={handlePointerDown}
@@ -330,7 +381,7 @@ const LaserZoneEditor = ({
           </Box>
         )}
 
-        {laserEnabled && (
+        {activeEnabled && (
           <Box sx={{ mt: 1, display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
             <Typography variant="caption" color="text.secondary">
               {points.length} Punkte (max. {MAX_POLYGON_POINTS})
@@ -347,33 +398,69 @@ const LaserZoneEditor = ({
           </Box>
         )}
 
-        <Box sx={{ mt: 2, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.5 }}>
+        <Box sx={{ mt: 2, display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+          {ZONE_TARGETS.map((target) => (
+            <Button
+              key={target.id}
+              size="small"
+              variant={editTarget === target.id ? 'contained' : 'outlined'}
+              onClick={() => {
+                setEditTarget(target.id);
+                setSelectedIndex(null);
+              }}
+            >
+              {target.label} bearbeiten
+            </Button>
+          ))}
+        </Box>
+
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
+          Zone aus = an diesem Wegpunkt aus. Zone an = nur innerhalb.
+        </Typography>
+        <Box sx={{ mt: 0.5, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.5 }}>
           <FormControlLabel
             sx={{ alignItems: 'flex-start', mr: 0 }}
             control={
               <Checkbox
                 checked={laserEnabled}
-                onChange={(e) => setLaserEnabled(e.target.checked)}
+                onChange={(e) => {
+                  setLaserEnabled(e.target.checked);
+                  if (e.target.checked) setEditTarget('laser');
+                }}
                 sx={{ pt: 0.25 }}
               />
             }
-            label="Laser-Zone aktiv (außerhalb kein Laser beim Schuss)"
+            label="Laser-Zone aktiv"
+          />
+          <FormControlLabel
+            sx={{ alignItems: 'flex-start', mr: 0 }}
+            control={
+              <Checkbox
+                checked={audioEnabled}
+                onChange={(e) => {
+                  setAudioEnabled(e.target.checked);
+                  if (e.target.checked) setEditTarget('audio');
+                }}
+                sx={{ pt: 0.25 }}
+              />
+            }
+            label="Audio-Zone aktiv"
+          />
+          <FormControlLabel
+            sx={{ alignItems: 'flex-start', mr: 0 }}
+            control={
+              <Checkbox
+                checked={flashEnabled}
+                onChange={(e) => {
+                  setFlashEnabled(e.target.checked);
+                  if (e.target.checked) setEditTarget('flash');
+                }}
+                sx={{ pt: 0.25 }}
+              />
+            }
+            label="Blitz-Zone aktiv"
           />
         </Box>
-
-        <Divider sx={{ my: 2 }} />
-
-        <FormControlLabel
-          sx={{ alignItems: 'flex-start', mr: 0 }}
-          control={
-            <Checkbox
-              checked={audioEnabled}
-              onChange={(e) => setAudioEnabled(e.target.checked)}
-              sx={{ pt: 0.25 }}
-            />
-          }
-          label="Audio aktiv (Schuss mit Audio für dieses Bild / diesen Routenpunkt)"
-        />
       </DialogContent>
       <DialogActions>
         <Button onClick={handleClearAll} color="warning" disabled={!image}>

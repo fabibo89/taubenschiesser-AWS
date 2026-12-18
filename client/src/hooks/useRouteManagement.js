@@ -83,7 +83,7 @@ export const useRouteManagement = (deviceId) => {
     setEditingIndex(index);
   };
 
-  const handleSaveRoutePointSettings = (index, { laserZone, audioEnabled }) => {
+  const handleSaveRoutePointSettings = (index, { laserZone, audioEnabled, audioZone, flashZone }) => {
     const updatedCoordinates = [...actionsConfig.route.coordinates];
     if (!updatedCoordinates[index]) return;
     updatedCoordinates[index] = {
@@ -97,6 +97,16 @@ export const useRouteManagement = (deviceId) => {
       updatedCoordinates[index].laserZone = laserZone;
     } else {
       delete updatedCoordinates[index].laserZone;
+    }
+    if (audioZone) {
+      updatedCoordinates[index].audioZone = audioZone;
+    } else {
+      delete updatedCoordinates[index].audioZone;
+    }
+    if (flashZone) {
+      updatedCoordinates[index].flashZone = flashZone;
+    } else {
+      delete updatedCoordinates[index].flashZone;
     }
     setActionsConfig(prev => ({
       ...prev,

@@ -1,19 +1,31 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box } from '@mui/material';
-import { hasActiveLaserZone, normalizeLaserZone } from '../utils/laserZone';
+import {
+  hasActiveLaserZone,
+  hasActiveAudioZone,
+  hasActiveFlashZone,
+  normalizeLaserZone,
+  normalizeAudioZone,
+  normalizeFlashZone,
+  zoneColor
+} from '../utils/laserZone';
 import { normalizeIgnoreZones } from '../utils/ignoreZone';
 
 /**
  * Route thumbnail with laser + ignore zone overlays aligned to the actual rendered image
  * (object-fit: contain), not the surrounding container.
  */
-const LaserZoneThumbnailOverlay = ({ image, laserZone, ignoreZones }) => {
+const LaserZoneThumbnailOverlay = ({ image, laserZone, audioZone, flashZone, ignoreZones }) => {
   const containerRef = useRef(null);
   const imgRef = useRef(null);
   const [imageLayout, setImageLayout] = useState(null);
 
   const zone = normalizeLaserZone(laserZone);
   const showZone = hasActiveLaserZone(zone);
+  const audio = normalizeAudioZone(audioZone);
+  const showAudio = hasActiveAudioZone(audio);
+  const flash = normalizeFlashZone(flashZone);
+  const showFlash = hasActiveFlashZone(flash);
   const ignoreList = normalizeIgnoreZones(ignoreZones);
   const showIgnore = ignoreList.length > 0;
 
@@ -78,7 +90,7 @@ const LaserZoneThumbnailOverlay = ({ image, laserZone, ignoreZones }) => {
           display: 'block'
         }}
       />
-      {(showZone || showIgnore) && imageLayout && (
+      {(showZone || showAudio || showFlash || showIgnore) && imageLayout && (
         <Box
           component="svg"
           viewBox="0 0 100 100"
@@ -95,8 +107,26 @@ const LaserZoneThumbnailOverlay = ({ image, laserZone, ignoreZones }) => {
           {showZone && (
             <polygon
               points={polygonAttr}
-              fill="rgba(76, 175, 80, 0.2)"
-              stroke="rgba(76, 175, 80, 0.9)"
+              fill={zoneColor('laser').fill}
+              stroke={zoneColor('laser').stroke}
+              strokeWidth="1.5"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+          {showAudio && (
+            <polygon
+              points={audio.points.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
+              fill={zoneColor('audio').fill}
+              stroke={zoneColor('audio').stroke}
+              strokeWidth="1.5"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+          {showFlash && (
+            <polygon
+              points={flash.points.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
+              fill={zoneColor('flash').fill}
+              stroke={zoneColor('flash').stroke}
               strokeWidth="1.5"
               vectorEffect="non-scaling-stroke"
             />

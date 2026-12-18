@@ -31,7 +31,15 @@ import axios from 'axios';
 import { toast } from 'react-toastify';
 import { resolveDetectionSources, detectionSourceLabels } from '../utils/detectionSources';
 import { normalizeIgnoreZones, hasActiveIgnoreZones, detectionHitsIgnoreZones } from '../utils/ignoreZone';
-import { normalizeLaserZone, hasActiveLaserZone } from '../utils/laserZone';
+import {
+  normalizeLaserZone,
+  hasActiveLaserZone,
+  normalizeAudioZone,
+  hasActiveAudioZone,
+  normalizeFlashZone,
+  hasActiveFlashZone,
+  zoneColor
+} from '../utils/laserZone';
 import DetectionDetailDialog from './DetectionDetailDialog';
 import IgnoreZoneEditor from './IgnoreZoneEditor';
 import IgnoreZoneAffectedDialog from './IgnoreZoneAffectedDialog';
@@ -158,6 +166,10 @@ function RoutePointCard({ coord, index, detections, onOpenDetectionDetail, onEdi
   const ignoreZones = normalizeIgnoreZones(coord?.ignoreZones);
   const laserZone = normalizeLaserZone(coord?.laserZone);
   const showLaser = hasActiveLaserZone(laserZone);
+  const audioZone = normalizeAudioZone(coord?.audioZone);
+  const showAudio = hasActiveAudioZone(audioZone);
+  const flashZone = normalizeFlashZone(coord?.flashZone);
+  const showFlash = hasActiveFlashZone(flashZone);
 
   const clearCloseTimers = () => {
     if (closeTimeoutRef.current) {
@@ -372,7 +384,7 @@ function RoutePointCard({ coord, index, detections, onOpenDetectionDetail, onEdi
               })()}
             </Box>
             {/* Zone overlays (ignore + laser) aligned to rendered image box */}
-            {imgSize.w > 0 && (ignoreZones.length > 0 || showLaser) && (() => {
+            {imgSize.w > 0 && (ignoreZones.length > 0 || showLaser || showAudio || showFlash) && (() => {
               const cw = imgSize.w;
               const ch = imgSize.h;
               const nw = imgSize.naturalW || cw;
@@ -400,8 +412,26 @@ function RoutePointCard({ coord, index, detections, onOpenDetectionDetail, onEdi
                   {showLaser && (
                     <polygon
                       points={laserZone.points.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
-                      fill="rgba(76, 175, 80, 0.12)"
+                      fill={zoneColor('laser').fill}
                       stroke={ROUTE_BOX.laser}
+                      strokeWidth="1.2"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  )}
+                  {showAudio && (
+                    <polygon
+                      points={audioZone.points.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
+                      fill={zoneColor('audio').fill}
+                      stroke={zoneColor('audio').stroke}
+                      strokeWidth="1.2"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  )}
+                  {showFlash && (
+                    <polygon
+                      points={flashZone.points.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
+                      fill={zoneColor('flash').fill}
+                      stroke={zoneColor('flash').stroke}
                       strokeWidth="1.2"
                       vectorEffect="non-scaling-stroke"
                     />

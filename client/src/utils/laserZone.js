@@ -31,8 +31,85 @@ export function rectToPolygonPoints(x, y, width, height) {
   ]);
 }
 
+export const FULL_FRAME_POINTS = [
+  { x: 0, y: 0 },
+  { x: 1, y: 0 },
+  { x: 1, y: 1 },
+  { x: 0, y: 1 }
+];
+
+const ZONE_COLORS = {
+  laser: { fill: 'rgba(76, 175, 80, 0.2)', stroke: 'rgba(76, 175, 80, 0.95)' },
+  audio: { fill: 'rgba(25, 118, 210, 0.2)', stroke: 'rgba(25, 118, 210, 0.95)' },
+  flash: { fill: 'rgba(255, 193, 7, 0.28)', stroke: 'rgba(255, 160, 0, 0.95)' }
+};
+
+export function zoneColor(kind) {
+  return ZONE_COLORS[kind] || ZONE_COLORS.laser;
+}
+
+function parseActionFlag(zone, flagName) {
+  if (typeof zone[flagName] === 'boolean') return zone[flagName];
+  return zone.enabled !== false;
+}
+
+/** Polygon zone with its own enable flag (audioEnabled / flashEnabled). */
+export function normalizeActionZone(zone, flagName) {
+  if (!zone || typeof zone !== 'object') return null;
+  const enabled = parseActionFlag(zone, flagName);
+  const normalized = normalizeLaserZone({
+    ...zone,
+    enabled,
+    laserEnabled: enabled
+  });
+  if (!normalized) return null;
+  return {
+    enabled,
+    [flagName]: enabled,
+    shape: 'polygon',
+    points: normalized.points
+  };
+}
+
+export function normalizeAudioZone(zone) {
+  return normalizeActionZone(zone, 'audioEnabled');
+}
+
+export function normalizeFlashZone(zone) {
+  return normalizeActionZone(zone, 'flashEnabled');
+}
+
+export function hasActiveAudioZone(zone) {
+  const normalized = normalizeAudioZone(zone);
+  return !!(normalized && normalized.enabled);
+}
+
+export function hasActiveFlashZone(zone) {
+  const normalized = normalizeFlashZone(zone);
+  return !!(normalized && normalized.enabled);
+}
+
+export function buildActionZonePayload(enabled, points, flagName) {
+  if (!enabled) return null;
+  return {
+    enabled: true,
+    [flagName]: true,
+    shape: 'polygon',
+    points: clampPolygonPoints(points)
+  };
+}
+
+export function buildAudioZonePayload(enabled, points) {
+  return buildActionZonePayload(enabled, points, 'audioEnabled');
+}
+
+export function buildFlashZonePayload(enabled, points) {
+  return buildActionZonePayload(enabled, points, 'flashEnabled');
+}
+
 export function isRoutePointAudioEnabled(coordinate) {
   if (!coordinate || typeof coordinate !== 'object') return false;
+  if (hasActiveAudioZone(coordinate.audioZone)) return true;
   if (coordinate.audioEnabled === true) return true;
   return coordinate.laserZone?.audioEnabled === true;
 }
@@ -93,7 +170,9 @@ export function hasActiveLaserZone(zone) {
 }
 
 export function hasRoutePointSettings(coordinate) {
-  return hasActiveLaserZone(coordinate?.laserZone) || isRoutePointAudioEnabled(coordinate);
+  return hasActiveLaserZone(coordinate?.laserZone)
+    || isRoutePointAudioEnabled(coordinate)
+    || hasActiveFlashZone(coordinate?.flashZone);
 }
 
 export function updatePointAtIndex(points, index, normX, normY) {

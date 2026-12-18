@@ -163,7 +163,7 @@ def resolve_shoot_use_laser(
     laser_zone = route_coordinate.get("laserZone") if isinstance(route_coordinate, dict) else None
     zone = normalize_laser_zone(laser_zone)
     if not zone or not _is_laser_restriction_active(zone):
-        return True
+        return False
 
     orig_w, orig_h = _get_original_dimensions(image_info)
     if not orig_w or not orig_h:
@@ -172,14 +172,84 @@ def resolve_shoot_use_laser(
     return is_bird_in_zone(target_bird, zone, zoom_factor, float(orig_w), float(orig_h))
 
 
+def _parse_action_flag(zone: Dict[str, Any], flag_name: str) -> bool:
+    if flag_name in zone and isinstance(zone.get(flag_name), bool):
+        return bool(zone.get(flag_name))
+    return zone.get("enabled", True) is not False
+
+
+def normalize_action_zone(zone: Optional[Dict], flag_name: str) -> Optional[Dict[str, Any]]:
+    """Polygon zone with its own enable flag (audioEnabled / flashEnabled)."""
+    if not zone or not isinstance(zone, dict):
+        return None
+    enabled = _parse_action_flag(zone, flag_name)
+    as_laser = dict(zone)
+    as_laser["enabled"] = enabled
+    as_laser["laserEnabled"] = enabled
+    normalized = normalize_laser_zone(as_laser)
+    if not normalized:
+        return None
+    return {
+        "enabled": enabled,
+        flag_name: enabled,
+        "shape": "polygon",
+        "points": normalized["points"],
+    }
+
+
+def _is_action_zone_active(zone: Optional[Dict], flag_name: str) -> bool:
+    normalized = normalize_action_zone(zone, flag_name)
+    return bool(normalized and normalized.get("enabled"))
+
+
+def _bird_in_action_zone(
+    target_bird: Optional[Dict],
+    zone: Optional[Dict],
+    flag_name: str,
+    zoom_factor: float,
+    image_info: Optional[Dict],
+) -> bool:
+    normalized = normalize_action_zone(zone, flag_name)
+    if not normalized or not normalized.get("enabled"):
+        return False
+    orig_w, orig_h = _get_original_dimensions(image_info)
+    if not orig_w or not orig_h:
+        return False
+    return is_bird_in_zone(target_bird, normalized, zoom_factor, float(orig_w), float(orig_h))
+
+
 def resolve_shoot_use_audio(
     taubenschiesser: Optional[Dict],
     route_coordinate: Optional[Dict],
+    target_bird: Optional[Dict] = None,
+    zoom_factor: float = 1.0,
+    image_info: Optional[Dict] = None,
 ) -> bool:
     config = taubenschiesser if isinstance(taubenschiesser, dict) else {}
     if not bool(config.get("shootUseAudio", False)):
         return False
+    if not isinstance(route_coordinate, dict):
+        return False
+    audio_zone = route_coordinate.get("audioZone")
+    if _is_action_zone_active(audio_zone, "audioEnabled"):
+        return _bird_in_action_zone(target_bird, audio_zone, "audioEnabled", zoom_factor, image_info)
     return resolve_route_point_audio_enabled(route_coordinate)
+
+
+def resolve_shoot_use_flash(
+    taubenschiesser: Optional[Dict],
+    route_coordinate: Optional[Dict],
+    target_bird: Optional[Dict] = None,
+    zoom_factor: float = 1.0,
+    image_info: Optional[Dict] = None,
+) -> bool:
+    config = taubenschiesser if isinstance(taubenschiesser, dict) else {}
+    if not bool(config.get("shootUseFlash", False)):
+        return False
+    flash_zone = route_coordinate.get("flashZone") if isinstance(route_coordinate, dict) else None
+    if not _is_action_zone_active(flash_zone, "flashEnabled"):
+        return False
+    return _bird_in_action_zone(target_bird, flash_zone, "flashEnabled", zoom_factor, image_info)
 
 
 def resolve_shoot_actions_for_detection(
@@ -190,16 +260,21 @@ def resolve_shoot_actions_for_detection(
     image_info: Optional[Dict],
     zoom_factor: float,
 ) -> Dict[str, bool]:
-    """Water/laser/audio flags as they would be sent on shoot for this detection."""
+    """Water/laser/audio/flash flags as they would be sent on shoot for this detection."""
     if not shot_fired:
         return {"water": False, "laser": False, "audio": False, "flash": False}
     use_laser = resolve_shoot_use_laser(
         taubenschiesser, route_coordinate, target_bird, zoom_factor, image_info
     )
-    use_audio = resolve_shoot_use_audio(taubenschiesser, route_coordinate)
+    use_audio = resolve_shoot_use_audio(
+        taubenschiesser, route_coordinate, target_bird, zoom_factor, image_info
+    )
+    use_flash = resolve_shoot_use_flash(
+        taubenschiesser, route_coordinate, target_bird, zoom_factor, image_info
+    )
     config = taubenschiesser if isinstance(taubenschiesser, dict) else {}
-    use_flash = bool(config.get("shootUseFlash", False))
-    return {"water": True, "laser": use_laser, "audio": use_audio, "flash": use_flash}
+    use_water = config.get("shootUseWater", True) is not False
+    return {"water": use_water, "laser": use_laser, "audio": use_audio, "flash": use_flash}
 
 
 def resolve_route_point_audio_enabled(route_coordinate: Optional[Dict]) -> bool:

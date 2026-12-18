@@ -55,7 +55,15 @@ import {
   Bar,
   Cell
 } from 'recharts';
-import { hasActiveLaserZone, normalizeLaserZone } from '../utils/laserZone';
+import {
+  hasActiveLaserZone,
+  hasActiveAudioZone,
+  hasActiveFlashZone,
+  normalizeLaserZone,
+  normalizeAudioZone,
+  normalizeFlashZone,
+  zoneColor
+} from '../utils/laserZone';
 
 const POS_COLORS = [
   '#1976d2', '#ed6c02', '#2e7d32', '#9c27b0',
@@ -90,38 +98,75 @@ function mapPolygonToZoomedView(points, zoomFactor = 1) {
   }));
 }
 
-function ZoneOverlay({ laserZone, zoomFactor, showLaser, showAudio, audioEnabled }) {
-  const zone = normalizeLaserZone(laserZone);
-  const laserActive = showLaser && hasActiveLaserZone(zone);
-  const mapped = laserActive ? mapPolygonToZoomedView(zone.points, zoomFactor) : [];
-  const polygonAttr = mapped.length
-    ? mapped.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')
-    : '';
+function polygonAttrFor(points, zoomFactor) {
+  const mapped = mapPolygonToZoomedView(points, zoomFactor);
+  if (!mapped.length) return '';
+  return mapped.map((p) => `${p.x * 100},${p.y * 100}`).join(' ');
+}
 
-  if (!laserActive && !(showAudio && audioEnabled)) return null;
+function ZoneOverlay({
+  laserZone,
+  audioZone,
+  flashZone,
+  zoomFactor,
+  showLaser,
+  showAudio,
+  showFlash
+}) {
+  const zone = normalizeLaserZone(laserZone);
+  const audio = normalizeAudioZone(audioZone);
+  const flash = normalizeFlashZone(flashZone);
+  const laserActive = showLaser && hasActiveLaserZone(zone);
+  const audioActive = showAudio && hasActiveAudioZone(audio);
+  const flashActive = showFlash && hasActiveFlashZone(flash);
+  const laserAttr = laserActive ? polygonAttrFor(zone.points, zoomFactor) : '';
+  const audioAttr = audioActive ? polygonAttrFor(audio.points, zoomFactor) : '';
+  const flashAttr = flashActive ? polygonAttrFor(flash.points, zoomFactor) : '';
+
+  if (!laserActive && !audioActive && !flashActive) return null;
 
   return (
     <Box sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2 }}>
-      {laserActive && polygonAttr && (
+      {(laserAttr || audioAttr || flashAttr) && (
         <Box
           component="svg"
           viewBox="0 0 100 100"
           preserveAspectRatio="none"
           sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
         >
-          <polygon
-            points={polygonAttr}
-            fill="rgba(76, 175, 80, 0.18)"
-            stroke="rgba(76, 175, 80, 0.95)"
-            strokeWidth="1.5"
-            vectorEffect="non-scaling-stroke"
-          />
+          {laserAttr && (
+            <polygon
+              points={laserAttr}
+              fill={zoneColor('laser').fill}
+              stroke={zoneColor('laser').stroke}
+              strokeWidth="1.5"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+          {audioAttr && (
+            <polygon
+              points={audioAttr}
+              fill={zoneColor('audio').fill}
+              stroke={zoneColor('audio').stroke}
+              strokeWidth="1.5"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+          {flashAttr && (
+            <polygon
+              points={flashAttr}
+              fill={zoneColor('flash').fill}
+              stroke={zoneColor('flash').stroke}
+              strokeWidth="1.5"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
         </Box>
       )}
-      {showAudio && audioEnabled && (
+      {audioActive && (
         <Chip
           size="small"
-          label="Audio-Zone an"
+          label="Audio-Zone"
           color="primary"
           sx={{
             position: 'absolute',
@@ -141,6 +186,19 @@ function ZoneOverlay({ laserZone, zoomFactor, showLaser, showAudio, audioEnabled
             top: 8,
             right: 8,
             bgcolor: 'rgba(76, 175, 80, 0.9)',
+            color: '#fff'
+          }}
+        />
+      )}
+      {flashActive && (
+        <Chip
+          size="small"
+          label="Blitz-Zone"
+          sx={{
+            position: 'absolute',
+            top: audioActive ? 36 : 8,
+            left: 8,
+            bgcolor: 'rgba(255, 160, 0, 0.9)',
             color: '#fff'
           }}
         />
@@ -2549,6 +2607,7 @@ const ShootTest = () => {
   const [useWater, setUseWater] = useState(true);
   const [useLaser, setUseLaser] = useState(true);
   const [useAudio, setUseAudio] = useState(true);
+  const [useFlash, setUseFlash] = useState(true);
   const [showZones, setShowZones] = useState(false);
   const [mode, setMode] = useState('return'); // return | stay
   const [executing, setExecuting] = useState(false);
@@ -3059,9 +3118,10 @@ const ShootTest = () => {
       setDetectionLargeUrl(url);
       // Default toggles to allowed actions
       const a = zoneRes.data.availability || {};
-      setUseWater(true);
+      setUseWater(!!a.water?.allowed);
       setUseLaser(!!a.laser?.allowed);
       setUseAudio(!!a.audio?.allowed);
+      setUseFlash(!!a.flash?.allowed);
 
       // Drive device to detection scan pose so live view matches
       const pos = det.camera_position || zoneRes.data.camera_position;
@@ -3702,8 +3762,8 @@ const ShootTest = () => {
   /** Fire shoot at current pose using Aktion-checkboxes from the mask. */
   const handleManualShoot = async () => {
     if (!deviceId || aiming || executing || nudging) return;
-    if (!useWater && !useLaser && !useAudio) {
-      toast.info('Keine Aktion ausgewählt (Wasser/Laser/Audio)');
+    if (!useWater && !useLaser && !useAudio && !useFlash) {
+      toast.info('Keine Aktion ausgewählt (Wasser/Laser/Audio/Blitz)');
       return;
     }
     setNudging(true);
@@ -3712,12 +3772,14 @@ const ShootTest = () => {
         action: 'shoot',
         useWater: !!useWater,
         useLaser: !!useLaser,
-        useAudio: !!useAudio
+        useAudio: !!useAudio,
+        useFlash: !!useFlash
       });
       const parts = [];
       if (useWater) parts.push('Wasser');
       if (useLaser) parts.push('Laser');
       if (useAudio) parts.push('Audio');
+      if (useFlash) parts.push('Blitz');
       toast.success(`Schuss gesendet (${parts.join(', ')})`);
     } catch (e) {
       console.error(e);
@@ -3805,10 +3867,11 @@ const ShootTest = () => {
         mode,
         useWater,
         useLaser,
-        useAudio
+        useAudio,
+        useFlash
       });
       const applied = res.data?.applied || {};
-      const didShoot = !!(applied.water || applied.laser || applied.audio);
+      const didShoot = !!(applied.water || applied.laser || applied.audio || applied.flash);
       if (didShoot) {
         toast.success(
           mode === 'stay'
@@ -3837,7 +3900,8 @@ const ShootTest = () => {
   const avail = zoneStatus?.availability;
   const anyActionSelected = (useWater && avail?.water?.allowed)
     || (useLaser && avail?.laser?.allowed)
-    || (useAudio && avail?.audio?.allowed);
+    || (useAudio && avail?.audio?.allowed)
+    || (useFlash && avail?.flash?.allowed);
   // Move-only is allowed when all actions are off
   const canExecute = selected && zoneStatus?.hasTargetBird;
 
@@ -4142,15 +4206,29 @@ const ShootTest = () => {
                       <FormControlLabel
                         control={
                           <Checkbox
+                            checked={useFlash && !!avail?.flash?.allowed}
+                            onChange={(e) => setUseFlash(e.target.checked)}
+                            disabled={!avail?.flash?.allowed}
+                          />
+                        }
+                        label="Blitz"
+                      />
+                      {!avail?.flash?.allowed && avail?.flash?.reason && (
+                        <Alert severity="info" sx={{ mb: 1 }}>{avail.flash.reason}</Alert>
+                      )}
+                      <FormControlLabel
+                        control={
+                          <Checkbox
                             checked={showZones}
                             onChange={(e) => setShowZones(e.target.checked)}
                             disabled={
                               !avail?.routeCoordinate?.hasLaserZone
-                              && !avail?.routeCoordinate?.audioEnabled
+                              && !avail?.routeCoordinate?.hasAudioZone
+                              && !avail?.routeCoordinate?.hasFlashZone
                             }
                           />
                         }
-                        label="Laser-/Audio-Zone einblenden"
+                        label="Laser-/Audio-/Blitz-Zone einblenden"
                       />
                     </FormGroup>
 
@@ -4400,10 +4478,12 @@ const ShootTest = () => {
                         {showZones && (
                           <ZoneOverlay
                             laserZone={avail?.routeCoordinate?.laserZone}
+                            audioZone={avail?.routeCoordinate?.audioZone}
+                            flashZone={avail?.routeCoordinate?.flashZone}
                             zoomFactor={zoneStatus?.zoom_factor || selected?.zoom_factor || 1}
                             showLaser={!!avail?.routeCoordinate?.hasLaserZone}
-                            showAudio
-                            audioEnabled={!!avail?.routeCoordinate?.audioEnabled}
+                            showAudio={!!avail?.routeCoordinate?.hasAudioZone}
+                            showFlash={!!avail?.routeCoordinate?.hasFlashZone}
                           />
                         )}
                       </ContainFitLayer>
@@ -4511,10 +4591,12 @@ const ShootTest = () => {
                         {showZones && (
                           <ZoneOverlay
                             laserZone={avail?.routeCoordinate?.laserZone}
+                            audioZone={avail?.routeCoordinate?.audioZone}
+                            flashZone={avail?.routeCoordinate?.flashZone}
                             zoomFactor={zoneStatus?.zoom_factor || selected?.zoom_factor || 1}
                             showLaser={!!avail?.routeCoordinate?.hasLaserZone}
-                            showAudio
-                            audioEnabled={!!avail?.routeCoordinate?.audioEnabled}
+                            showAudio={!!avail?.routeCoordinate?.hasAudioZone}
+                            showFlash={!!avail?.routeCoordinate?.hasFlashZone}
                           />
                         )}
                       </ContainFitLayer>

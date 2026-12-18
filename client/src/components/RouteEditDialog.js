@@ -41,7 +41,7 @@ import RouteVisualization from './RouteVisualization';
 import RoutePreview from './RoutePreview';
 import LaserZoneEditor from './LaserZoneEditor';
 import LaserZoneThumbnailOverlay from './LaserZoneThumbnailOverlay';
-import { hasActiveLaserZone, hasRoutePointSettings, isRoutePointAudioEnabled } from '../utils/laserZone';
+import { hasActiveLaserZone, hasActiveFlashZone, hasRoutePointSettings, isRoutePointAudioEnabled } from '../utils/laserZone';
 
 /**
  * Komponente für Panorama mit Canvas-Overlay für Rahmen
@@ -672,6 +672,9 @@ const RouteEditDialog = ({
                           {isRoutePointAudioEnabled(coord) && (
                             <Chip label="Audio" size="small" color="primary" variant="outlined" />
                           )}
+                          {hasActiveFlashZone(coord.flashZone) && (
+                            <Chip label="Blitz" size="small" color="warning" variant="outlined" />
+                          )}
                         </Box>
                       </Grid>
                       <Grid item xs={12} md={3}>
@@ -701,6 +704,8 @@ const RouteEditDialog = ({
                             <LaserZoneThumbnailOverlay
                               image={coord.image}
                               laserZone={coord.laserZone}
+                              audioZone={coord.audioZone}
+                              flashZone={coord.flashZone}
                               ignoreZones={coord.ignoreZones}
                             />
                           ) : (
@@ -782,6 +787,8 @@ const RouteEditDialog = ({
         image={zoneEditorIndex !== null ? actionsConfig.route.coordinates[zoneEditorIndex]?.image : null}
         zoom={zoneEditorIndex !== null ? (actionsConfig.route.coordinates[zoneEditorIndex]?.zoom || 1) : 1}
         laserZone={zoneEditorIndex !== null ? actionsConfig.route.coordinates[zoneEditorIndex]?.laserZone : null}
+        audioZone={zoneEditorIndex !== null ? actionsConfig.route.coordinates[zoneEditorIndex]?.audioZone : null}
+        flashZone={zoneEditorIndex !== null ? actionsConfig.route.coordinates[zoneEditorIndex]?.flashZone : null}
         audioEnabled={zoneEditorIndex !== null ? actionsConfig.route.coordinates[zoneEditorIndex]?.audioEnabled : false}
         routePointIndex={zoneEditorIndex}
         onSave={(settings) => {

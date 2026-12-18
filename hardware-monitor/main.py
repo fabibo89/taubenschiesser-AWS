@@ -29,7 +29,12 @@ from angle_helper import (
     calculate_angle_adjustment as shared_calculate_angle_adjustment,
     enrich_detections_esp_angles as shared_enrich_detections_esp_angles,
 )
-from laser_zone import resolve_shoot_use_laser, resolve_shoot_use_audio, resolve_shoot_actions_for_detection
+from laser_zone import (
+    resolve_shoot_use_laser,
+    resolve_shoot_use_audio,
+    resolve_shoot_use_flash,
+    resolve_shoot_actions_for_detection,
+)
 from ignore_zone import (
     filter_detections_by_ignore_zones,
     get_route_coordinate_for_device,
@@ -82,7 +87,7 @@ def build_shoot_command(taubenschiesser: Optional[Dict] = None, overrides: Optio
         "useLaser": bool(use_laser),
         "useAudio": use_audio,
         "useFlash": use_flash,
-        "useWater": True,
+        "useWater": config.get("shootUseWater", True) is not False,
     }
 
     if isinstance(overrides.get("useWater"), bool):
@@ -3225,22 +3230,37 @@ class HardwareMonitor:
                         use_audio = resolve_shoot_use_audio(
                             taubenschiesser_config,
                             current_pos,
+                            target_bird,
+                            zoom_factor,
+                            image_info,
+                        )
+                        use_flash = resolve_shoot_use_flash(
+                            taubenschiesser_config,
+                            current_pos,
+                            target_bird,
+                            zoom_factor,
+                            image_info,
                         )
                         if not use_laser and taubenschiesser_config.get("shootUseLaser", True) is not False:
                             logger.info(
-                                f"🔦 Laser disabled for shoot: target bird outside laser zone "
+                                f"🔦 Laser disabled for shoot: no laser zone or target outside zone "
                                 f"(route point {route_index + 1})"
                             )
                         if not use_audio and taubenschiesser_config.get("shootUseAudio", False):
                             logger.info(
-                                f"🔊 Audio disabled for shoot: audio not enabled for route point "
+                                f"🔊 Audio disabled for shoot: outside audio zone or off for route point "
                                 f"{route_index + 1}"
                             )
+                        if not use_flash and taubenschiesser_config.get("shootUseFlash", False):
+                            logger.info(
+                                f"💥 Flash disabled for shoot: no flash zone or target outside zone "
+                                f"(route point {route_index + 1})"
+                            )
 
-                        # Shoot (duration, laser and audio from device settings + zone)
+                        # Shoot (duration, laser, audio and flash from device settings + zones)
                         shoot_command = build_shoot_command(
                             taubenschiesser_config,
-                            overrides={"useLaser": use_laser, "useAudio": use_audio},
+                            overrides={"useLaser": use_laser, "useAudio": use_audio, "useFlash": use_flash},
                         )
                         duration_ms = shoot_command.get("duration", 500)
                         mqtt_payload = json.dumps(shoot_command)

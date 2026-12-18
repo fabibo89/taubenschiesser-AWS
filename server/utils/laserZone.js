@@ -140,7 +140,7 @@ function resolveShootUseLaser(taubenschiesser, routeCoordinate, targetBird, zoom
   if (!globalLaser) return false;
 
   const zone = normalizeLaserZone(routeCoordinate?.laserZone);
-  if (!zone || !isLaserRestrictionActive(zone)) return true;
+  if (!zone || !isLaserRestrictionActive(zone)) return false;
 
   const { origW, origH } = getOriginalDimensions(imageInfo);
   if (!origW || !origH) return false;
@@ -148,19 +148,86 @@ function resolveShootUseLaser(taubenschiesser, routeCoordinate, targetBird, zoom
   return isBirdInZone(targetBird, zone, zoomFactor, origW, origH);
 }
 
-function resolveShootUseAudio(taubenschiesser, routeCoordinate) {
+function parseActionFlag(zone, flagName) {
+  if (typeof zone[flagName] === 'boolean') return zone[flagName];
+  return zone.enabled !== false;
+}
+
+/** Same polygon shape as the laser zone, with a different enable flag. */
+function normalizeActionZone(zone, flagName) {
+  if (!zone || typeof zone !== 'object') return null;
+  const enabled = parseActionFlag(zone, flagName);
+  const asLaser = {
+    ...zone,
+    enabled,
+    laserEnabled: enabled
+  };
+  const normalized = normalizeLaserZone(asLaser);
+  if (!normalized) return null;
+  return {
+    enabled,
+    [flagName]: enabled,
+    shape: 'polygon',
+    points: normalized.points
+  };
+}
+
+function normalizeAudioZone(zone) {
+  return normalizeActionZone(zone, 'audioEnabled');
+}
+
+function normalizeFlashZone(zone) {
+  return normalizeActionZone(zone, 'flashEnabled');
+}
+
+function isAudioZoneActive(zone) {
+  const normalized = normalizeAudioZone(zone);
+  return !!(normalized && normalized.enabled);
+}
+
+function isFlashZoneActive(zone) {
+  const normalized = normalizeFlashZone(zone);
+  return !!(normalized && normalized.enabled);
+}
+
+function isBirdInActionZone(targetBird, zone, flagName, zoomFactor, imageInfo) {
+  const normalized = normalizeActionZone(zone, flagName);
+  if (!normalized || !normalized.enabled) return false;
+  const { origW, origH } = getOriginalDimensions(imageInfo);
+  if (!origW || !origH) return false;
+  return isBirdInZone(targetBird, { ...normalized, laserEnabled: true, enabled: true }, zoomFactor, origW, origH);
+}
+
+function resolveShootUseAudio(taubenschiesser, routeCoordinate, targetBird, zoomFactor, imageInfo) {
   if (!taubenschiesser?.shootUseAudio) return false;
   if (!routeCoordinate || typeof routeCoordinate !== 'object') return false;
-  return routeCoordinate.audioEnabled === true;
+
+  if (isAudioZoneActive(routeCoordinate.audioZone)) {
+    return isBirdInActionZone(targetBird, routeCoordinate.audioZone, 'audioEnabled', zoomFactor, imageInfo);
+  }
+
+  if (routeCoordinate.audioEnabled === true) return true;
+  return routeCoordinate.laserZone?.audioEnabled === true;
+}
+
+function resolveShootUseFlash(taubenschiesser, routeCoordinate, targetBird, zoomFactor, imageInfo) {
+  if (!taubenschiesser?.shootUseFlash) return false;
+  if (!isFlashZoneActive(routeCoordinate?.flashZone)) return false;
+  return isBirdInActionZone(targetBird, routeCoordinate.flashZone, 'flashEnabled', zoomFactor, imageInfo);
 }
 
 module.exports = {
   DEFAULT_POLYGON_POINTS,
   normalizeLaserZone,
+  normalizeAudioZone,
+  normalizeFlashZone,
   isLaserRestrictionActive,
+  isAudioZoneActive,
+  isFlashZoneActive,
   isPointInPolygon,
   bboxCenterToNormalized,
   isBirdInZone,
   resolveShootUseLaser,
-  resolveShootUseAudio
+  resolveShootUseAudio,
+  resolveShootUseFlash
 };

@@ -130,7 +130,7 @@ const Devices = () => {
     name: '',
     deviceLayout: 'separate',
     location: { name: '', coordinates: { lat: 0, lng: 0 } },
-    taubenschiesser: { ip: '', invertRotation: false, invertTilt: false, shootingTimeMs: 500, stabilizeTimeMs: 500, maxWaitBetweenMovesSeconds: 20, shootUseLaser: true, shootUseAudio: false, shootUseFlash: false, shootLaserBlink: false, shootLaserBlinkMs: 100, postShotFovCalibrate: false },
+    taubenschiesser: { ip: '', invertRotation: false, invertTilt: false, shootingTimeMs: 500, stabilizeTimeMs: 500, maxWaitBetweenMovesSeconds: 20, shootUseWater: true, shootUseLaser: true, shootUseAudio: false, shootUseFlash: false, shootLaserBlink: false, shootLaserBlinkMs: 100, postShotFovCalibrate: false },
     ...emptyCameraForm()
   });
   const navigate = useNavigate();
@@ -202,6 +202,7 @@ const Devices = () => {
             ?? 20,
           shootLaserBlink: device.taubenschiesser?.shootLaserBlink ?? false,
           shootLaserBlinkMs: device.taubenschiesser?.shootLaserBlinkMs ?? 100,
+          shootUseWater: device.taubenschiesser?.shootUseWater !== false,
           shootUseLaser: device.taubenschiesser?.shootUseLaser !== false,
           shootUseAudio: device.taubenschiesser?.shootUseAudio ?? false,
           shootUseFlash: device.taubenschiesser?.shootUseFlash ?? false,
@@ -215,7 +216,7 @@ const Devices = () => {
         name: '',
         deviceLayout: 'separate',
         location: { name: '', coordinates: { lat: 0, lng: 0 } },
-        taubenschiesser: { ip: '', invertRotation: false, invertTilt: false, shootingTimeMs: 500, stabilizeTimeMs: 500, maxWaitBetweenMovesSeconds: 20, shootUseLaser: true, shootUseAudio: false, shootUseFlash: false, shootLaserBlink: false, shootLaserBlinkMs: 100, postShotFovCalibrate: false },
+        taubenschiesser: { ip: '', invertRotation: false, invertTilt: false, shootingTimeMs: 500, stabilizeTimeMs: 500, maxWaitBetweenMovesSeconds: 20, shootUseWater: true, shootUseLaser: true, shootUseAudio: false, shootUseFlash: false, shootLaserBlink: false, shootLaserBlinkMs: 100, postShotFovCalibrate: false },
         ...emptyCameraForm()
       });
     }
@@ -358,6 +359,7 @@ const Devices = () => {
       return;
     }
     const laserBlink = !!formData.taubenschiesser.shootLaserBlink;
+    const useWater = formData.taubenschiesser.shootUseWater !== false;
     const useLaser = formData.taubenschiesser.shootUseLaser !== false;
     const useAudio = !!formData.taubenschiesser.shootUseAudio;
     const useFlash = !!formData.taubenschiesser.shootUseFlash;
@@ -371,12 +373,15 @@ const Devices = () => {
       await axios.post(`/api/device-control/${editingDevice._id}/control`, {
         action: 'shoot',
         durationMs,
+        useWater,
         useLaser,
         useAudio,
         useFlash,
         ...(useLaser && laserBlink ? { laserBlink: true, laserBlinkMs } : {})
       });
       const parts = [`${durationMs} ms`];
+      if (useWater) parts.push('Wasser an');
+      else parts.push('Wasser aus');
       if (useLaser) parts.push(laserBlink ? `Laser blinkend ${laserBlinkMs} ms` : 'Laser fest');
       else parts.push('Laser aus');
       if (useAudio) parts.push('Audio an');
@@ -753,19 +758,6 @@ const Devices = () => {
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mt: 1.5, flexWrap: 'wrap' }}>
               <TextField
                 margin="dense"
-                label="Schussdauer (ms)"
-                type="number"
-                variant="outlined"
-                value={formData.taubenschiesser.shootingTimeMs ?? 500}
-                onChange={(e) => setFormData({
-                  ...formData,
-                  taubenschiesser: { ...formData.taubenschiesser, shootingTimeMs: e.target.value === '' ? 500 : Number(e.target.value) }
-                })}
-                inputProps={{ min: 0, step: 50 }}
-                sx={{ width: 140 }}
-              />
-              <TextField
-                margin="dense"
                 label="Stabilize (ms)"
                 type="number"
                 variant="outlined"
@@ -793,18 +785,53 @@ const Devices = () => {
                 inputProps={{ min: 5, max: 300, step: 1 }}
                 sx={{ width: 190 }}
               />
-              {editingDevice?._id && (
-                <Button
-                  variant="outlined"
-                  size="small"
-                  onClick={handleShootTest}
-                  disabled={shootTestLoading}
-                >
-                  {shootTestLoading ? 'Sende…' : 'Test-Schuss'}
-                </Button>
-              )}
             </Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mt: 0.5, flexWrap: 'wrap' }}>
+            <Box sx={{ mt: 2, p: 2, border: 1, borderColor: 'divider', borderRadius: 1 }}>
+              <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 'bold' }}>
+                Schuss
+              </Typography>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
+                <TextField
+                  margin="dense"
+                  label="Schussdauer (ms)"
+                  type="number"
+                  variant="outlined"
+                  value={formData.taubenschiesser.shootingTimeMs ?? 500}
+                  onChange={(e) => setFormData({
+                    ...formData,
+                    taubenschiesser: { ...formData.taubenschiesser, shootingTimeMs: e.target.value === '' ? 500 : Number(e.target.value) }
+                  })}
+                  inputProps={{ min: 0, step: 50 }}
+                  sx={{ width: 160 }}
+                  helperText="Wasser, Laser, Blitz"
+                />
+                {editingDevice?._id && (
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    onClick={handleShootTest}
+                    disabled={shootTestLoading}
+                  >
+                    {shootTestLoading ? 'Sende…' : 'Test-Schuss'}
+                  </Button>
+                )}
+              </Box>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={formData.taubenschiesser.shootUseWater !== false}
+                    onChange={(e) => setFormData({
+                      ...formData,
+                      taubenschiesser: {
+                        ...formData.taubenschiesser,
+                        shootUseWater: e.target.checked
+                      }
+                    })}
+                  />
+                }
+                label="Wasser"
+              />
               <FormControlLabel
                 control={
                   <Switch
@@ -818,7 +845,7 @@ const Devices = () => {
                     })}
                   />
                 }
-                label="Laser nutzen"
+                label="Laser"
               />
               <FormControlLabel
                 control={
@@ -833,7 +860,7 @@ const Devices = () => {
                     })}
                   />
                 }
-                label="Akustische Signale"
+                label="Audio"
               />
               <FormControlLabel
                 control={
@@ -848,8 +875,46 @@ const Devices = () => {
                     })}
                   />
                 }
-                label="Blitzlicht"
+                label="Blitz"
               />
+              </Box>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mt: 0.5, flexWrap: 'wrap' }}>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={!!formData.taubenschiesser.shootLaserBlink}
+                      disabled={formData.taubenschiesser.shootUseLaser === false}
+                      onChange={(e) => setFormData({
+                        ...formData,
+                        taubenschiesser: {
+                          ...formData.taubenschiesser,
+                          shootLaserBlink: e.target.checked
+                        }
+                      })}
+                    />
+                  }
+                  label="Laser blinkend"
+                />
+                <TextField
+                  margin="dense"
+                  label="Blink-Intervall (ms)"
+                  type="number"
+                  variant="outlined"
+                  value={formData.taubenschiesser.shootLaserBlinkMs ?? 100}
+                  onChange={(e) => setFormData({
+                    ...formData,
+                    taubenschiesser: {
+                      ...formData.taubenschiesser,
+                      shootLaserBlinkMs: Math.min(500, Math.max(20, Number(e.target.value) || 100))
+                    }
+                  })}
+                  inputProps={{ min: 20, max: 500, step: 10 }}
+                  disabled={formData.taubenschiesser.shootUseLaser === false || !formData.taubenschiesser.shootLaserBlink}
+                  sx={{ width: 170 }}
+                />
+              </Box>
+            </Box>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mt: 1.5, flexWrap: 'wrap' }}>
               <FormControlLabel
                 control={
                   <Switch
@@ -872,41 +937,6 @@ const Devices = () => {
                 (bei scharfem Monitor nach dem Schuss am Aim, sonst vom Wegpunkt). Schreibt kein FOV ins Gerät.
               </Typography>
             )}
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mt: 0.5, flexWrap: 'wrap' }}>
-              <FormControlLabel
-                control={
-                  <Switch
-                    checked={!!formData.taubenschiesser.shootLaserBlink}
-                    disabled={formData.taubenschiesser.shootUseLaser === false}
-                    onChange={(e) => setFormData({
-                      ...formData,
-                      taubenschiesser: {
-                        ...formData.taubenschiesser,
-                        shootLaserBlink: e.target.checked
-                      }
-                    })}
-                  />
-                }
-                label="Laser blinkend (sonst fest an)"
-              />
-              <TextField
-                margin="dense"
-                label="Blink-Intervall (ms)"
-                type="number"
-                variant="outlined"
-                value={formData.taubenschiesser.shootLaserBlinkMs ?? 100}
-                onChange={(e) => setFormData({
-                  ...formData,
-                  taubenschiesser: {
-                    ...formData.taubenschiesser,
-                    shootLaserBlinkMs: Math.min(500, Math.max(20, Number(e.target.value) || 100))
-                  }
-                })}
-                inputProps={{ min: 20, max: 500, step: 10 }}
-                disabled={formData.taubenschiesser.shootUseLaser === false || !formData.taubenschiesser.shootLaserBlink}
-                sx={{ width: 170 }}
-              />
-            </Box>
             <Box sx={{ mt: 2, mb: 1 }}>
               <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 'bold' }}>
                 Position-Invertierung

@@ -22,7 +22,7 @@ function buildShootCommand(taubenschiesser = {}, overrides = {}) {
 
   const useWater = typeof overrides.useWater === 'boolean'
     ? overrides.useWater
-    : true;
+    : (taubenschiesser.shootUseWater !== false);
 
   const payload = {
     type: 'shoot',
