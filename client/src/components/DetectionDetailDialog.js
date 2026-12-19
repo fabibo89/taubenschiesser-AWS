@@ -54,7 +54,6 @@ import {
   isCatClass,
   isYoloChipBird,
   normalizeReviewStatus,
-  reviewLabel as verdictLabel,
   reviewLabelForBird
 } from '../utils/reviewStatus';
 
@@ -424,10 +423,6 @@ function reviewColor(status, tooFar, className) {
   if (normalized === 'confirmed') return isCatClass(className) ? OVERVIEW_BOX.chip : OVERVIEW_BOX.confirmed;
   if (normalized === 'rejected') return OVERVIEW_BOX.rejected;
   return OVERVIEW_BOX.unknown;
-}
-
-function reviewLabel(status, tooFar, className) {
-  return verdictLabel(status, className, tooFar);
 }
 
 /** Border style for Übersicht overlays: Main thicker; color by bird review / classification. */
