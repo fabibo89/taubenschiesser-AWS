@@ -39,7 +39,13 @@ import {
   ExpandMore as ExpandMoreIcon
 } from '@mui/icons-material';
 import { DataGrid } from '@mui/x-data-grid';
-import { docClassOf, isCatClass, normalizeReviewStatus, reviewLabel } from '../utils/reviewStatus';
+import {
+  birdReviewStatus,
+  docClassOf,
+  isCatClass,
+  normalizeReviewStatus,
+  reviewLabel
+} from '../utils/reviewStatus';
 import axios from 'axios';
 import { toast } from 'react-toastify';
 import DetectionDetailDialog, {
@@ -111,17 +117,63 @@ function bboxFromTarget(target) {
   };
 }
 
-function mainDetectionBox(detection) {
-  const main = (detection?.birds || []).find((bird) => bird?.role === 'main');
-  return bboxFromTarget(main)
-    || bboxFromTarget(detection?.target_bird)
-    || bboxFromTarget((detection?.detections || []).find((det) => det?.is_target_bird))
-    || bboxFromTarget((detection?.detections || [])[0]);
+function reviewRejected(status) {
+  return normalizeReviewStatus(status) === 'rejected';
 }
 
-/** Square crop around the main box, in the pixels of the image that is shown. */
+function birdRejectedForTile(bird, detection) {
+  return reviewRejected(birdReviewStatus(bird, detection));
+}
+
+function detectionRejectedForTile(det, detection) {
+  if (det?.bird_id) {
+    const bird = (detection.birds || []).find((b) => b?.bird_id === det.bird_id);
+    if (bird) return birdRejectedForTile(bird, detection);
+  }
+  if (det?.is_target_bird && detection?.classification_status) {
+    return reviewRejected(detection.classification_status);
+  }
+  return false;
+}
+
+function confidenceForBird(bird, detection) {
+  const det = (detection.detections || []).find((d) => d?.bird_id === bird.bird_id);
+  const raw = det?.confidence ?? bird.confidence ?? bird.score;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** Tile crop: highest-confidence box among objects not marked rejected (main skipped if „abgelehnt“). */
+function tilePreviewBox(detection) {
+  const seenBirdIds = new Set();
+  const candidates = [];
+
+  for (const bird of detection?.birds || []) {
+    if (!bird || birdRejectedForTile(bird, detection)) continue;
+    const box = bboxFromTarget(bird);
+    if (!box) continue;
+    if (bird.bird_id) seenBirdIds.add(bird.bird_id);
+    candidates.push({ box, score: confidenceForBird(bird, detection) });
+  }
+
+  for (const det of detection?.detections || []) {
+    if (!det || detectionRejectedForTile(det, detection)) continue;
+    if (det.bird_id && seenBirdIds.has(det.bird_id)) continue;
+    const box = bboxFromTarget(det);
+    if (!box) continue;
+    if (det.bird_id) seenBirdIds.add(det.bird_id);
+    const n = Number(det.confidence);
+    candidates.push({ box, score: Number.isFinite(n) ? n : 0 });
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0].box;
+}
+
+/** Square crop around the preview box, in the pixels of the image that is shown. */
 function mainDetectionCrop(detection, { zoomed, naturalWidth, naturalHeight }) {
-  const box = mainDetectionBox(detection);
+  const box = tilePreviewBox(detection);
   if (!box) return null;
   const info = detection?.image_info || {};
   const zoomW = Number(info.zoomed_size?.width) || 0;
