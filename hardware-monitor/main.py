@@ -51,6 +51,49 @@ logger = logging.getLogger(__name__)
 # a target_size × target_size crop remains (working size ≈ target_size × zoom).
 DETECTION_INPUT_SIZE = 640
 
+_BIRD_CLASSES = {'bird', 'birds', 'vogel', 'vögel', 'voegel', 'pigeon', 'taube', 'dove'}
+_CAT_CLASSES = {'cat', 'cats', 'katze'}
+
+
+def _det_class(det) -> str:
+    return str((det or {}).get('class') or '').lower()
+
+
+def _is_bird_det(det) -> bool:
+    return _det_class(det) in _BIRD_CLASSES
+
+
+def _is_cat_det(det) -> bool:
+    return _det_class(det) in _CAT_CLASSES
+
+
+def _is_candidate_det(det) -> bool:
+    return _is_bird_det(det) or _is_cat_det(det)
+
+
+def _pick_target(dets):
+    """Prefer a bird for DB/UI target. Cat-only frames still get a target for review."""
+    items = [d for d in (dets or []) if isinstance(d, dict)]
+    birds = [d for d in items if _is_bird_det(d)]
+    pool = birds or [d for d in items if _is_cat_det(d)]
+    if not pool:
+        return None
+    return max(pool, key=lambda d: float(d.get('confidence') or 0))
+
+
+def _pick_shoot_target(dets):
+    """Aim/shoot/FOV only on birds — never on stored cat candidates."""
+    items = [d for d in (dets or []) if isinstance(d, dict)]
+    birds = [d for d in items if _is_bird_det(d)]
+    if not birds:
+        return None
+    return max(birds, key=lambda d: float(d.get('confidence') or 0))
+
+
+def _result_has_bird(result) -> bool:
+    dets = (result or {}).get('detections') if isinstance(result, dict) else None
+    return any(_is_bird_det(d) for d in (dets or []) if isinstance(d, dict))
+
 
 def build_shoot_command(taubenschiesser: Optional[Dict] = None, overrides: Optional[Dict] = None) -> Dict:
     """Build ESP shoot MQTT payload from device taubenschiesser settings."""
@@ -2144,10 +2187,11 @@ class HardwareMonitor:
                 f"🚫 Ignore-Zone: {dropped} Vogel-Box(en) verworfen "
                 f"(Routenpunkt {route_index + 1 if route_coordinates else '?'})"
             )
-        birds = [d for d in kept if d.get('class') == 'bird']
+        birds = [d for d in kept if _is_bird_det(d)]
+        candidates = [d for d in kept if _is_candidate_det(d)]
         cv_result['detections'] = kept
         cv_result['bird_count'] = len(birds)
-        cv_result['birds_found'] = len(birds) > 0
+        cv_result['birds_found'] = len(candidates) > 0
         if birds:
             confs = [float(d.get('confidence') or 0) for d in birds]
             cv_result['confidence_level'] = max(confs) if confs else cv_result.get('confidence_level', 0)
@@ -2156,7 +2200,12 @@ class HardwareMonitor:
         return cv_result
 
     async def analyze_frame_for_birds(self, device: Dict, original_frame: np.ndarray, zoomed_frame: np.ndarray, camera_source: str = 'unknown'):
-        """Analyze frame for birds and trigger shoot if found (cloud master, ESP-P4 fallback)."""
+        """Route still: one zoom frame → Cloud YOLO26m (bird+cat) ∥ ESP-P4 (bird).
+
+        - Cloud master when any bird/cat candidate; ESP-only if cloud empty.
+        - All detections saved (cat = review only, stored in detections[]).
+        - Shoot + aim + post-shot FOV only when a bird is present (monitor armed).
+        """
         try:
             # Get IP from taubenschiesser.ip (nested structure)
             taubenschiesser_config = device.get('taubenschiesser', {})
@@ -2236,16 +2285,16 @@ class HardwareMonitor:
                                 all_objects[obj_class] = 1
 
                         # Consistency check: birds_found True but no detection with class 'bird'
-                        has_bird_class = any(d.get('class') == 'bird' for d in detections)
-                        if birds_found and not has_bird_class:
-                            logger.warning(f"⚠️ CV response inconsistent: birds_found=True but no detection with class='bird'. classes={detection_classes}, bird_count={bird_count}, service={result.get('service', 'N/A')}")
+                        has_bird_class = any(_is_bird_det(d) for d in detections)
+                        has_candidate = any(_is_candidate_det(d) for d in detections)
+                        if birds_found and not has_candidate:
+                            logger.warning(f"⚠️ CV response inconsistent: birds_found=True but no bird/cat. classes={detection_classes}, bird_count={bird_count}, service={result.get('service', 'N/A')}")
 
                         # Pick target_bird and enrich detections with esp_rot, esp_tilt, is_target_bird for UI
                         target_bird_for_event = None
                         if detections:
-                            birds = [d for d in detections if d.get('class') == 'bird']
-                            if birds:
-                                target_bird_for_event = max(birds, key=lambda x: x.get('confidence', 0))
+                            target_bird_for_event = _pick_target(detections)
+                            if target_bird_for_event is not None:
                                 target_bird_for_event['camera_source'] = camera_source
                             image_info = {
                                 'zoomed_size': {'width': zoomed_frame.shape[1], 'height': zoomed_frame.shape[0]},
@@ -2278,9 +2327,7 @@ class HardwareMonitor:
                                 image_info, zoom_factor, current_rotation, current_tilt, camera_source,
                             )
 
-                        cloud_birds_flag = bool(result.get('birds_found', False)) and (
-                            bird_count > 0 or has_bird_class
-                        )
+                        cloud_birds_flag = bool(result.get('birds_found', False)) and has_candidate
                         # Cloud miss + ESP still pending → wait longer so P4-only can still save/shoot.
                         if (
                             not cloud_birds_flag
@@ -2315,11 +2362,7 @@ class HardwareMonitor:
                                 logger.info("🚫 ESP-Hit komplett in Ignore-Zone — kein Save/Schuss")
                             # Aim angles for shoot from P4 boxes
                             esp_dets = (save_result or {}).get('detections') or []
-                            esp_target = max(
-                                (d for d in esp_dets if d.get('class') == 'bird'),
-                                key=lambda d: d.get('confidence', 0),
-                                default=None,
-                            )
+                            esp_target = _pick_target(esp_dets)
                             if esp_target is not None:
                                 esp_target['camera_source'] = camera_source
                                 image_info = {
@@ -2512,11 +2555,22 @@ class HardwareMonitor:
                                 detection_authority != 'esp'
                                 or self._esp_only_may_shoot(device, esp_to_store)
                             )
-                            will_shoot = bool(monitor_armed and esp_may_shoot)
+                            save_dets = (save_result or {}).get('detections') or []
+                            shoot_target = _pick_shoot_target(save_dets)
+                            has_bird = shoot_target is not None
+                            has_cat_only = (
+                                not has_bird
+                                and any(_is_cat_det(d) for d in save_dets if isinstance(d, dict))
+                            )
+                            will_shoot = bool(monitor_armed and esp_may_shoot and has_bird)
                             if monitor_armed and detection_authority == 'esp' and not esp_may_shoot:
                                 logger.info(
                                     f"🦅 ESP-only hit on {device_ip} — save only "
                                     f"(espOnlyShoot=false)"
+                                )
+                            if has_cat_only:
+                                logger.info(
+                                    f"🐱 CAT on {device_ip} ({camera_source}) — save for review, no shoot"
                                 )
 
                             # Save detection to database (with shotFired=will_shoot)
@@ -2536,11 +2590,16 @@ class HardwareMonitor:
 
                             # Trigger shoot only when monitor is armed (and espOnlyShoot if ESP-auth).
                             # If not shooting but FOV-on-detection is on: calibrate from scan pose now.
-                            if will_shoot:
+                            if will_shoot and shoot_target:
                                 await self.trigger_shoot(
-                                    device, target_bird=target_bird, detection_id=detection_id
+                                    device, target_bird=shoot_target, detection_id=detection_id
                                 )
-                            elif fov_on_detection and detection_id and target_bird and target_bird.get('bbox'):
+                            elif (
+                                fov_on_detection
+                                and detection_id
+                                and shoot_target
+                                and shoot_target.get('bbox')
+                            ):
                                 await self.run_post_shot_fov_calibrate(
                                     device,
                                     detection_id,
@@ -2576,7 +2635,12 @@ class HardwareMonitor:
                             else:
                                 monitor_armed = device.get('monitorArmed', False)
                                 esp_may_shoot = self._esp_only_may_shoot(device, esp_parallel)
-                                will_shoot = bool(monitor_armed and esp_may_shoot)
+                                shoot_target = _pick_shoot_target(
+                                    (save_result or {}).get('detections') or []
+                                )
+                                will_shoot = bool(
+                                    monitor_armed and esp_may_shoot and shoot_target is not None
+                                )
                                 logger.warning(
                                     f"🦅 Cloud CV failed HTTP {response.status} — "
                                     f"falling back to P4 ({save_result.get('bird_count')} birds)"
@@ -2595,9 +2659,9 @@ class HardwareMonitor:
                                     detection_authority='esp',
                                     esp_parallel=esp_parallel,
                                 )
-                                if will_shoot:
+                                if will_shoot and shoot_target:
                                     await self.trigger_shoot(
-                                        device, target_bird=target_bird, detection_id=detection_id
+                                        device, target_bird=shoot_target, detection_id=detection_id
                                     )
                         else:
                             await self.send_monitor_event(device, 'error', {
@@ -2642,9 +2706,8 @@ class HardwareMonitor:
             # Find target bird (highest confidence bird from either camera)
             target_bird = None
             if all_detections:
-                birds = [d for d in all_detections if d.get('class') == 'bird']
-                if birds:
-                    target_bird = max(birds, key=lambda x: x.get('confidence', 0))
+                target_bird = _pick_target(all_detections)
+                if target_bird:
                     logger.info(f"🎯 Target bird selected: confidence={target_bird.get('confidence', 0):.2f}, camera={target_bird.get('camera_source', 'unknown')}")
             
             # Get zoom factor and route position
@@ -2838,16 +2901,14 @@ class HardwareMonitor:
                 if route_index < len(route_coordinates):
                     zoom_factor = route_coordinates[route_index].get('zoom', 1.0)
             
-            # Find target bird (highest confidence bird)
+            # Bird is the shoot target. A cat-only frame still gets a target so Tinder can label it.
             detections = cv_result.get('detections', [])
             target_bird = None
             if detections:
-                birds = [d for d in detections if d.get('class') == 'bird']
-                if birds:
-                    # Sort by confidence and take the highest
-                    target_bird = max(birds, key=lambda x: x.get('confidence', 0))
+                target_bird = _pick_target(detections)
+                if target_bird:
                     target_bird['camera_source'] = camera_source  # for FOV selection in trigger_shoot
-                    logger.info(f"🎯 Target bird selected ({camera_source}): confidence={target_bird.get('confidence', 0):.2f}, bbox={target_bird.get('bbox')}")
+                    logger.info(f"🎯 Target selected ({camera_source}): class={target_bird.get('class')} confidence={target_bird.get('confidence', 0):.2f}, bbox={target_bird.get('bbox')}")
 
             # Store image info for angle calculations
             image_info = {
@@ -2913,6 +2974,7 @@ class HardwareMonitor:
             # Slave stills at scan pose (evidence only — no YOLO on these)
             scan_photos = await self.capture_scan_photos(device, pose=camera_position)
             if scan_photos:
+                scan_photos = await self._enrich_scan_photos_cloud_yolo(scan_photos)
                 logger.info(f"📷 Attaching {len(scan_photos)} scan companion photo(s) to detection")
 
             # Prepare detailed detection data
@@ -3125,6 +3187,11 @@ class HardwareMonitor:
         try:
             if not self.layout_has_motion(device):
                 logger.info("📷 Layout cam_only — skip shoot")
+                return
+            if target_bird and not _is_bird_det(target_bird):
+                logger.info(
+                    "⏭️ Skip shoot — target is not a bird (cat/chip is save-only)"
+                )
                 return
 
             # Get IP from taubenschiesser.ip (nested structure)
@@ -3558,12 +3625,98 @@ class HardwareMonitor:
             photos.append(entry)
         return photos
 
+    @staticmethod
+    def _decode_data_url_image(data_url: str) -> Optional[np.ndarray]:
+        if not data_url or not isinstance(data_url, str):
+            return None
+        raw_b64 = data_url.split(',', 1)[1] if data_url.startswith('data:') and ',' in data_url else data_url
+        try:
+            raw = base64.b64decode(raw_b64, validate=False)
+            arr = np.frombuffer(raw, dtype=np.uint8)
+            return cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _hardware_model_name_from_cv_service(service: Optional[str]) -> str:
+        name = (service or 'YOLO').strip()
+        if name.endswith('-Optimized'):
+            name = f"{name[:-len('-Optimized')]}-Hardware"
+        elif name and not name.endswith('-Hardware'):
+            name = f"{name}-Hardware"
+        return name
+
+    async def _cloud_yolo_candidates_on_frame(self, frame: np.ndarray) -> Tuple[List[Dict], Dict, str, float]:
+        """Same CV path as live master: detect_birds_optimized, boxes on full frame pixels."""
+        model_w, model_h = await self.get_model_input_size()
+        saved_h, saved_w = frame.shape[:2]
+        model_frame = self._resize_for_model(frame, model_w, model_h)
+        _, buffer = cv2.imencode('.jpg', model_frame)
+        jpeg_bytes = buffer.tobytes()
+
+        cv_request_url = f"{self.cv_service_url}/detect_birds_optimized"
+        timeout = aiohttp.ClientTimeout(total=30)
+        async with aiohttp.ClientSession() as session:
+            data = aiohttp.FormData()
+            data.add_field('file', jpeg_bytes, filename='scan.jpg', content_type='image/jpeg')
+            async with session.post(cv_request_url, data=data, timeout=timeout) as response:
+                if response.status != 200:
+                    body = await response.text()
+                    raise RuntimeError(f"CV {response.status}: {body[:200]}")
+                result = await response.json()
+
+        detections = result.get('detections', []) or []
+        sent_h, sent_w = model_frame.shape[:2]
+        self._scale_detections_to_saved(detections, sent_w, sent_h, saved_w, saved_h)
+        kept = [d for d in detections if isinstance(d, dict) and _is_candidate_det(d)]
+        service = self._hardware_model_name_from_cv_service(result.get('service'))
+        _pt_raw = result.get('processing_time', 0)
+        try:
+            processing_time_ms = float(_pt_raw or 0)
+        except (TypeError, ValueError):
+            processing_time_ms = 0.0
+        image_info = {'width': saved_w, 'height': saved_h}
+        return kept, image_info, service, processing_time_ms
+
+    async def _enrich_scan_photos_cloud_yolo(self, photos: list) -> list:
+        """Run cloud YOLO26m on scan stills — same model as master, for unified model UI."""
+        if not photos:
+            return photos
+        enriched = []
+        for photo in photos:
+            if not isinstance(photo, dict):
+                continue
+            entry = dict(photo)
+            frame = self._decode_data_url_image(entry.get('image') or '')
+            if frame is None:
+                enriched.append(entry)
+                continue
+            try:
+                dets, image_info, model_name, processing_ms = await self._cloud_yolo_candidates_on_frame(frame)
+                entry['cloudYolo'] = {
+                    'model': {'name': model_name, 'version': '1.0.0'},
+                    'detections': dets,
+                    'imageInfo': image_info,
+                    'processingTime': processing_ms,
+                }
+                classes = [d.get('class') for d in dets]
+                logger.info(
+                    f"📷 Scan companion YOLO ({entry.get('cameraName', '?')}): "
+                    f"{len(dets)} candidate(s) classes={classes}"
+                )
+            except Exception as exc:
+                logger.warning(
+                    f"Scan companion YOLO failed for {entry.get('cameraName', '?')}: {exc}"
+                )
+            enriched.append(entry)
+        return enriched
+
     async def capture_scan_photos(
         self,
         device: Dict,
         pose: Optional[Dict] = None,
     ) -> list:
-        """Slave stills at current scan/route pose (no YOLO), for detection evidence."""
+        """Slave stills at scan/route pose; cloud YOLO added in _enrich_scan_photos_cloud_yolo."""
         slaves = self._slave_cameras(device)
         if not slaves:
             return []

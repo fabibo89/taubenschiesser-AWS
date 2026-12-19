@@ -2,9 +2,12 @@
  * Hash helper for identical slave companion stills (scanPhotos / preShootPhotos).
  */
 const crypto = require('crypto');
+const { readImageBuffer } = require('./detectionImageStore');
 
 function hashImageUrl(url) {
   if (!url || typeof url !== 'string') return null;
+  const buf = readImageBuffer(url);
+  if (buf) return crypto.createHash('sha256').update(buf).digest('hex');
   return crypto.createHash('sha256').update(url).digest('hex');
 }
 

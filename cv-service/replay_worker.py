@@ -40,11 +40,16 @@ def bird_boxes(detector):
     for box, score, class_id in zip(boxes, scores, class_ids):
         class_id = int(class_id)
         name = class_names[class_id] if 0 <= class_id < len(class_names) else str(class_id)
-        if name != 'bird':
+        if name == 'cat':
+            label, proposal = 'cat', 'chip'
+        elif name == 'bird':
+            label, proposal = 'bird', 'pigeon'
+        else:
             continue
         x1, y1, x2, y2 = [float(v) for v in box]
         found.append({
-            'class': 'bird',
+            'class': label,
+            'proposal': proposal,
             'confidence': float(score),
             'bbox': {
                 'x': x1,

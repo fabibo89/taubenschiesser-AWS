@@ -5,6 +5,7 @@ const Device = require('../models/Device');
 const logger = require('../utils/logger');
 const deviceTelemetryCache = require('../utils/deviceTelemetryCache');
 const { attachLiveBirdLayer } = require('../utils/detectionBirds');
+const { presentDetection, hydrateDetectionImages } = require('../utils/detectionImageStore');
 const router = express.Router();
 
 const cvServiceUrl = process.env.CV_SERVICE_URL || 'http://localhost:8000';
@@ -192,7 +193,7 @@ router.post('/detection', async (req, res) => {
       detectionData.scanPhotos = scanPhotos.map((p, idx) => {
         const imageUrl = p.image || p.imageUrl || p.url;
         if (!imageUrl || typeof imageUrl !== 'string') return null;
-        return {
+        const row = {
           cameraId: p.cameraId || '',
           cameraName: p.cameraName || '',
           cameraType: p.cameraType || 'unknown',
@@ -208,6 +209,10 @@ router.post('/detection', async (req, res) => {
             : undefined,
           capturedAt: p.capturedAt ? new Date(p.capturedAt) : new Date()
         };
+        if (p.cloudYolo && typeof p.cloudYolo === 'object') {
+          row.cloudYolo = p.cloudYolo;
+        }
+        return row;
       }).filter(Boolean);
     }
     
@@ -237,7 +242,7 @@ router.post('/detection', async (req, res) => {
     const io = req.app.get('io');
     if (io) {
       io.to(`device-${device._id}`).emit('new-detection', {
-        detection,
+        detection: presentDetection(detection),
         bird_count,
         confidence_level,
         zoom_factor,
@@ -312,9 +317,10 @@ router.post('/detection/:id/pre-shoot-photos', async (req, res) => {
 
     const io = req.app.get('io');
     if (io) {
+      const savedPhotos = (detection.preShootPhotos || []).slice(-entries.length);
       io.to(`device-${detection.device}`).emit('detection-pre-shoot-photos', {
         detectionId: detection._id,
-        photos: entries,
+        photos: hydrateDetectionImages({ preShootPhotos: savedPhotos }).preShootPhotos,
         timestamp: new Date()
       });
     }

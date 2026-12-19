@@ -277,7 +277,7 @@ async function runEspBenchmark(userId, state) {
       } else {
         const doc = await Detection.findById(sample.id)
           .select(
-            'birds classification_status target_bird image_info '
+            'birds classification_status target_bird esp_parallel image_info '
             + 'image.url zoomed_image.url tapo_image.url tapo_zoomed_image.url '
             + 'raspberry_pi_image.url raspberry_pi_zoomed_image.url'
           )

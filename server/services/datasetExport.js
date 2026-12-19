@@ -153,6 +153,7 @@ async function fetchCandidateRows(deviceIds) {
         classification_status: 1,
         birds: { $ifNull: ['$birds', []] },
         target_bird: 1,
+        esp_parallel: { $ifNull: ['$esp_parallel', []] },
         hasImage: {
           $or: [
             urlPresent('$zoomed_image.url'),
@@ -169,7 +170,17 @@ async function fetchCandidateRows(deviceIds) {
             as: 'bird',
             cond: {
               $and: [
-                { $eq: ['$$bird.review.status', 'confirmed_pigeon'] },
+                { $in: ['$$bird.review.status', ['confirmed', 'confirmed_pigeon']] },
+                { $ne: ['$$bird.tooFar', true] },
+                { $ne: ['$$bird.review.status', 'confirmed_chip'] },
+                {
+                  $not: {
+                    $in: [
+                      { $toLower: { $ifNull: ['$$bird.class', 'bird'] } },
+                      ['cat', 'cats', 'katze']
+                    ]
+                  }
+                },
                 {
                   $or: [
                     { $gt: [{ $ifNull: ['$$bird.bbox.width', 0] }, 0] },
@@ -185,11 +196,83 @@ async function fetchCandidateRows(deviceIds) {
             input: { $ifNull: ['$birds', []] },
             as: 'bird',
             cond: {
-              $in: ['$$bird.review.status', ['no_pigeon', 'too_far']]
+              $or: [
+                { $eq: ['$$bird.review.status', 'no_pigeon'] },
+                {
+                  $and: [
+                    { $eq: ['$$bird.review.status', 'rejected'] },
+                    {
+                      $not: {
+                        $in: [
+                          { $toLower: { $ifNull: ['$$bird.class', 'bird'] } },
+                          ['cat', 'cats', 'katze']
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
             }
           }
         },
-        birdCount: { $size: { $ifNull: ['$birds', []] } }
+        birdCount: { $size: { $ifNull: ['$birds', []] } },
+        p4Hit: {
+          $gt: [
+            {
+              $size: {
+                $filter: {
+                  input: { $ifNull: ['$esp_parallel', []] },
+                  as: 'ep',
+                  cond: {
+                    $and: [
+                      { $ne: ['$$ep.pending', true] },
+                      {
+                        $or: [
+                          { $gt: [{ $ifNull: ['$$ep.count', 0] }, 0] },
+                          { $gt: [{ $size: { $ifNull: ['$$ep.birds', []] } }, 0] }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            0
+          ]
+        },
+        openBirds: {
+          $filter: {
+            input: { $ifNull: ['$birds', []] },
+            as: 'bird',
+            cond: {
+              $not: {
+                $in: [
+                  '$$bird.review.status',
+                  ['confirmed', 'confirmed_pigeon', 'confirmed_chip', 'too_far', 'rejected', 'no_pigeon', 'no_chip']
+                ]
+              }
+            }
+          }
+        },
+        confirmedPigeonBirds: {
+          $filter: {
+            input: { $ifNull: ['$birds', []] },
+            as: 'bird',
+            cond: {
+              $and: [
+                { $in: ['$$bird.review.status', ['confirmed', 'confirmed_pigeon', 'too_far']] },
+                {
+                  $not: {
+                    $in: [
+                      { $toLower: { $ifNull: ['$$bird.class', 'bird'] } },
+                      ['cat', 'cats', 'katze']
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
       }
     },
     {
@@ -197,12 +280,56 @@ async function fetchCandidateRows(deviceIds) {
         positiveBoxCount: { $size: '$positiveBoxes' },
         legacyPositive: {
           $and: [
+            { $eq: ['$birdCount', 0] },
             { $eq: [{ $size: '$positiveBoxes' }, 0] },
-            { $eq: ['$classification_status', 'confirmed_pigeon'] },
+            { $in: ['$classification_status', ['confirmed_pigeon', 'confirmed']] },
+            { $ne: ['$tooFar', true] },
+            {
+              $not: {
+                $in: [
+                  { $toLower: { $ifNull: ['$target_bird.class', 'bird'] } },
+                  ['cat', 'cats', 'katze']
+                ]
+              }
+            },
             {
               $or: [
                 { $gt: [{ $ifNull: ['$target_bird.bbox.width', 0] }, 0] },
                 { $gt: [{ $ifNull: ['$target_bird.position.width', 0] }, 0] }
+              ]
+            }
+          ]
+        },
+        p4FalsePositive: {
+          $and: [
+            '$p4Hit',
+            { $eq: [{ $size: '$positiveBoxes' }, 0] },
+            { $eq: [{ $size: '$openBirds' }, 0] },
+            { $eq: [{ $size: '$confirmedPigeonBirds' }, 0] },
+            {
+              $or: [
+                { $gt: ['$birdCount', 0] },
+                {
+                  $and: [
+                    { $eq: ['$birdCount', 0] },
+                    {
+                      $or: [
+                        { $in: ['$classification_status', ['rejected', 'no_pigeon', 'no_chip', 'confirmed_chip']] },
+                        {
+                          $and: [
+                            { $eq: ['$classification_status', 'confirmed'] },
+                            {
+                              $in: [
+                                { $toLower: { $ifNull: ['$target_bird.class', ''] } },
+                                ['cat', 'cats', 'katze']
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
               ]
             }
           ]
@@ -233,13 +360,14 @@ async function fetchCandidateRows(deviceIds) {
                     {
                       $or: [
                         '$allNonTrain',
+                        '$p4FalsePositive',
                         {
                           $and: [
                             { $eq: ['$birdCount', 0] },
                             {
                               $in: [
                                 '$classification_status',
-                                ['no_pigeon', 'too_far']
+                                ['no_pigeon', 'rejected']
                               ]
                             }
                           ]
@@ -410,7 +538,7 @@ async function runExport(userId, state) {
           try {
             const doc = await Detection.findById(item.id)
               .select(
-                'processedAt classification_status birds target_bird image_info '
+                'processedAt classification_status birds target_bird esp_parallel image_info '
                 + 'image.url zoomed_image.url tapo_image.url tapo_zoomed_image.url '
                 + 'raspberry_pi_image.url raspberry_pi_zoomed_image.url'
               )

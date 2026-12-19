@@ -41,6 +41,11 @@ function pickDetectionImageBase64(detection) {
     const parts = url.split(',');
     return parts.length > 1 ? parts[1] : null;
   }
+  const { readImageBuffer, isFileRef } = require('../utils/detectionImageStore');
+  if (isFileRef(url)) {
+    const buf = readImageBuffer(url);
+    return buf ? buf.toString('base64') : null;
+  }
   // Already raw base64
   return url;
 }
@@ -1578,7 +1583,7 @@ router.get('/calibrate-candidates', authenticateToken, async (req, res) => {
       if (birdFilter === 'confirmed_only') {
         return {
           'target_bird.bbox.width': { $gt: 0 },
-          classification_status: 'confirmed_pigeon'
+          classification_status: { $in: ['confirmed_pigeon', 'confirmed'] }
         };
       }
       if (birdFilter === 'all') {
@@ -1586,7 +1591,7 @@ router.get('/calibrate-candidates', authenticateToken, async (req, res) => {
       }
       return {
         'target_bird.bbox.width': { $gt: 0 },
-        classification_status: { $ne: 'no_pigeon' }
+        classification_status: { $nin: ['no_pigeon', 'rejected'] }
       };
     })();
 

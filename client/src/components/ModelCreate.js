@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import {
   Accordion,
@@ -177,7 +177,8 @@ const STATS = [
   { key: 'imagesWithBirds', label: 'Bilder mit Vögeln' },
   { key: 'confirmedBirds', label: 'Bestätigte Vögel' },
   { key: 'unconfirmedBirds', label: 'Unbestätigt' },
-  { key: 'noPigeonBirds', label: 'Kein Vogel' }
+  { key: 'noPigeonBirds', label: 'Kein Vogel' },
+  { key: 'confirmedChipBirds', label: 'Chip' }
 ];
 
 /** Colab: Script unter Meine Ablage/taubentraining, ZIPs in …/Trainingsdata */
@@ -228,6 +229,8 @@ const ModelCreate = () => {
   const [stats, setStats] = useState(null);
   const [statsError, setStatsError] = useState('');
   const [statsLoading, setStatsLoading] = useState(true);
+  const [replay, setReplay] = useState(null);
+  const [replayLoading, setReplayLoading] = useState(false);
   const [job, setJob] = useState({ status: 'idle' });
   const [actionError, setActionError] = useState('');
   const [starting, setStarting] = useState(false);
@@ -303,7 +306,22 @@ const ModelCreate = () => {
   const selectedModel = availableModels.find((model) => model.id === selectedModelId)
     || stats?.selectedModel
     || null;
-  const lReplay = stats?.lReplay || {};
+  const confirmedMainPendingL = replay
+    ? Math.max(0, (stats?.confirmedMainBirds || 0) - (replay.confirmedOnRun || 0))
+    : 0;
+  const lReplay = {
+    done: replay?.done || 0,
+    pending: replay?.pending || 0,
+    confirmedMainMatched: replay?.confirmedMainMatched || 0,
+    confirmedMainMissed: replay?.confirmedMainMissed || 0,
+    confirmedMainPendingL,
+    sideMatched: replay?.sideMatched || 0,
+    sideUnmatched: replay?.sideUnmatched || 0,
+    newLBoxes: replay?.newLBoxes || 0
+  };
+  const fmtReplay = (value) => (
+    replayLoading || !replay ? '…' : numberFormat.format(value || 0)
+  );
 
   const jobRunning = job.status === 'running';
   const timing = jobTiming(job, nowMs);
@@ -315,12 +333,11 @@ const ModelCreate = () => {
     ? Math.max(1, job.total || 0)
     : Math.max(1, overallTotal || 1);
 
-  const loadStats = useCallback(async (modelId, options = {}) => {
+  const loadCounts = useCallback(async (options = {}) => {
     const quiet = options.quiet === true;
     if (!quiet) setStatsError('');
     try {
-      const params = modelId ? { modelId } : undefined;
-      const response = await axios.get('/api/models/dataset', { params });
+      const response = await axios.get('/api/models/dataset');
       setStats(response.data);
       const present = (response.data.replayModels || []).filter((model) => model.present);
       const nextId = response.data.selectedModel?.id
@@ -340,9 +357,38 @@ const ModelCreate = () => {
     }
   }, []);
 
+  const loadReplay = useCallback(async (modelId) => {
+    if (!modelId) {
+      setReplay(null);
+      return;
+    }
+    setReplayLoading(true);
+    try {
+      const response = await axios.get('/api/models/dataset/replay-stats', {
+        params: { modelId }
+      });
+      setReplay(response.data);
+    } catch (err) {
+      setStatsError(err.response?.data?.error || 'Nebenmodell-Kennzahlen konnten nicht geladen werden');
+    } finally {
+      setReplayLoading(false);
+    }
+  }, []);
+
+  const refreshDataset = useCallback((modelId) => {
+    loadCounts({ quiet: true });
+    if (modelId) loadReplay(modelId);
+  }, [loadCounts, loadReplay]);
+
   useEffect(() => {
-    loadStats(selectedModelId || undefined);
-  }, [loadStats, selectedModelId]);
+    loadCounts();
+  }, [loadCounts]);
+
+  useEffect(() => {
+    if (!selectedModelId) return undefined;
+    loadReplay(selectedModelId);
+    return undefined;
+  }, [selectedModelId, loadReplay]);
 
   const espExportRunning = espExportJob.status === 'running';
 
@@ -352,6 +398,10 @@ const ModelCreate = () => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [jobRunning, espExportRunning, benchJob.status]);
+
+  const selectedModelIdRef = useRef(selectedModelId);
+  selectedModelIdRef.current = selectedModelId;
+  const sawReplayRunning = useRef(false);
 
   useEffect(() => {
     let timer;
@@ -363,10 +413,14 @@ const ModelCreate = () => {
         const next = response.data || { status: 'idle' };
         setJob(next);
         if (next.status === 'running') {
-          await loadStats(selectedModelId || undefined, { quiet: true });
+          sawReplayRunning.current = true;
           if (!cancelled) timer = setTimeout(poll, 2000);
-        } else if (next.status === 'done' || next.status === 'stopped') {
-          await loadStats(selectedModelId || undefined);
+        } else if (
+          sawReplayRunning.current
+          && (next.status === 'done' || next.status === 'stopped')
+        ) {
+          sawReplayRunning.current = false;
+          await refreshDataset(selectedModelIdRef.current);
         }
       } catch (err) {
         if (!cancelled) {
@@ -379,7 +433,7 @@ const ModelCreate = () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [job.status, loadStats, selectedModelId]);
+  }, [job.status, refreshDataset]);
 
   const startReplay = async () => {
     if (!selectedModel?.id) return;
@@ -1042,7 +1096,7 @@ const ModelCreate = () => {
             <Button
               variant="contained"
               onClick={startReplay}
-              disabled={starting || jobRunning || !selectedModel?.id || overallPending === 0}
+              disabled={starting || jobRunning || !selectedModel?.id || replayLoading || !replay || overallPending === 0}
             >
               {jobRunning ? 'Läuft…' : `${modelLabel} starten`}
             </Button>
@@ -1062,8 +1116,8 @@ const ModelCreate = () => {
               <Box>
                 <Typography variant="h6">2. Mensch ↔ {modelLabel} abgleichen</Typography>
                 <Typography variant="body2" color="text.secondary">
-                  Tinder A/B/C · {numberFormat.format(lReplay.confirmedMainMissed || 0)} ohne Match ·{' '}
-                  {numberFormat.format(lReplay.confirmedMainPendingL || 0)} ohne Lauf
+                  Tinder A/B/C · {fmtReplay(lReplay.confirmedMainMissed)} ohne Match ·{' '}
+                  {fmtReplay(lReplay.confirmedMainPendingL)} ohne Lauf
                   {!dataStepMounted[2] ? ' · noch nicht geladen' : ''}
                 </Typography>
               </Box>
@@ -1075,19 +1129,19 @@ const ModelCreate = () => {
               <Grid container spacing={2} sx={{ mb: 3 }}>
                 <Grid item xs={12} sm={4}>
                   <Paper variant="outlined" sx={{ p: 2, textAlign: 'center' }}>
-                    <Typography variant="h4">{numberFormat.format(lReplay.confirmedMainMatched || 0)}</Typography>
+                    <Typography variant="h4">{fmtReplay(lReplay.confirmedMainMatched)}</Typography>
                     <Typography variant="body2" color="text.secondary">{modelLabel} trifft Main</Typography>
                   </Paper>
                 </Grid>
                 <Grid item xs={12} sm={4}>
                   <Paper variant="outlined" sx={{ p: 2, textAlign: 'center' }}>
-                    <Typography variant="h4">{numberFormat.format(lReplay.confirmedMainMissed || 0)}</Typography>
+                    <Typography variant="h4">{fmtReplay(lReplay.confirmedMainMissed)}</Typography>
                     <Typography variant="body2" color="text.secondary">bestätigte Vögel ohne L-Match</Typography>
                   </Paper>
                 </Grid>
                 <Grid item xs={12} sm={4}>
                   <Paper variant="outlined" sx={{ p: 2, textAlign: 'center' }}>
-                    <Typography variant="h4">{numberFormat.format(lReplay.confirmedMainPendingL || 0)}</Typography>
+                    <Typography variant="h4">{fmtReplay(lReplay.confirmedMainPendingL)}</Typography>
                     <Typography variant="body2" color="text.secondary">noch ohne {modelLabel}-Lauf</Typography>
                   </Paper>
                 </Grid>
@@ -1101,7 +1155,7 @@ const ModelCreate = () => {
                     defaultCases={['A', 'B']}
                     enabled={tab === 'data'}
                     liveRefresh={jobRunning && Boolean(dataStepOpen[2])}
-                    onDecided={() => loadStats(selectedModelId || undefined, { quiet: true })}
+                    onDecided={() => refreshDataset(selectedModelId)}
                   />
                 ) : null
               ) : (
@@ -1123,7 +1177,7 @@ const ModelCreate = () => {
                 <Typography variant="h6">3. Übrige Vögel (schon da)</Typography>
                 <Typography variant="body2" color="text.secondary">
                   Side · {numberFormat.format(stats?.sideBirds || 0)} gesamt ·{' '}
-                  {numberFormat.format(lReplay.sideUnmatched || 0)} verfehlt
+                  {fmtReplay(lReplay.sideUnmatched)} verfehlt
                   {!dataStepMounted[3] ? ' · noch nicht geladen' : ''}
                 </Typography>
               </Box>
@@ -1142,13 +1196,13 @@ const ModelCreate = () => {
                 </Grid>
                 <Grid item xs={12} sm={4}>
                   <Paper variant="outlined" sx={{ p: 2, textAlign: 'center' }}>
-                    <Typography variant="h4">{numberFormat.format(lReplay.sideMatched || 0)}</Typography>
+                    <Typography variant="h4">{fmtReplay(lReplay.sideMatched)}</Typography>
                     <Typography variant="body2" color="text.secondary">Fall A · trifft Side</Typography>
                   </Paper>
                 </Grid>
                 <Grid item xs={12} sm={4}>
                   <Paper variant="outlined" sx={{ p: 2, textAlign: 'center' }}>
-                    <Typography variant="h4">{numberFormat.format(lReplay.sideUnmatched || 0)}</Typography>
+                    <Typography variant="h4">{fmtReplay(lReplay.sideUnmatched)}</Typography>
                     <Typography variant="body2" color="text.secondary">Fall B · verfehlt Side</Typography>
                   </Paper>
                 </Grid>
@@ -1162,7 +1216,7 @@ const ModelCreate = () => {
                     defaultCases={['A', 'B']}
                     enabled={tab === 'data'}
                     liveRefresh={jobRunning && Boolean(dataStepOpen[3])}
-                    onDecided={() => loadStats(selectedModelId || undefined, { quiet: true })}
+                    onDecided={() => refreshDataset(selectedModelId)}
                   />
                 ) : null
               ) : (
@@ -1183,7 +1237,7 @@ const ModelCreate = () => {
               <Box>
                 <Typography variant="h6">4. Neue Vögel vom Nebenmodell</Typography>
                 <Typography variant="body2" color="text.secondary">
-                  {numberFormat.format(lReplay.newLBoxes || 0)} neue Boxen offen
+                  {fmtReplay(lReplay.newLBoxes)} neue Boxen offen
                   {!dataStepMounted[4] ? ' · noch nicht geladen' : ''}
                 </Typography>
               </Box>
@@ -1195,7 +1249,7 @@ const ModelCreate = () => {
               <Grid container spacing={2} sx={{ mb: 3 }}>
                 <Grid item xs={12} sm={4}>
                   <Paper variant="outlined" sx={{ p: 2, textAlign: 'center' }}>
-                    <Typography variant="h4">{numberFormat.format(lReplay.newLBoxes || 0)}</Typography>
+                    <Typography variant="h4">{fmtReplay(lReplay.newLBoxes)}</Typography>
                     <Typography variant="body2" color="text.secondary">Neue Boxen offen</Typography>
                   </Paper>
                 </Grid>
@@ -1209,7 +1263,7 @@ const ModelCreate = () => {
                     defaultCases={['Neu']}
                     enabled={tab === 'data'}
                     liveRefresh={jobRunning && Boolean(dataStepOpen[4])}
-                    onDecided={() => loadStats(selectedModelId || undefined, { quiet: true })}
+                    onDecided={() => refreshDataset(selectedModelId)}
                   />
                 ) : null
               ) : (
@@ -1238,14 +1292,14 @@ const ModelCreate = () => {
             <AccordionDetails>
               <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
                 Bestätigte Vögel mit sehr kleiner Box (kurze Seite relativ zur Bildseite).
-                Die Box bleibt erhalten, der Status wird <code>too_far</code> — sie fällt aus dem Training-Export.
+                Die Box bleibt eine Taube. Das Flag „zu weit“ hält sie aus dem Training-Export.
                 {' '}Links = Zu weit · Rechts = Behalten.
               </Typography>
               {dataStepMounted[5] ? (
                 <SizeFilterReview
                   enabled={tab === 'data'}
                   tooFarBirds={stats?.tooFarBirds || 0}
-                  onDecided={() => loadStats(selectedModelId || undefined, { quiet: true })}
+                  onDecided={() => refreshDataset(selectedModelId)}
                 />
               ) : null}
             </AccordionDetails>
@@ -1261,7 +1315,7 @@ const ModelCreate = () => {
               <Box>
                 <Typography variant="h6">6. „Keine Taube“-Duplikate</Typography>
                 <Typography variant="body2" color="text.secondary">
-                  Klassisch + Box-Objekte
+                  Gleiche Position, dann Klassisch und Box-Objekte
                   {!dataStepMounted[6] ? ' · noch nicht geladen' : ''}
                 </Typography>
               </Box>
@@ -1270,7 +1324,7 @@ const ModelCreate = () => {
               {dataStepMounted[6] ? (
                 <NegativeDupesTabs
                   enabled={tab === 'data'}
-                  onChanged={() => loadStats(selectedModelId || undefined, { quiet: true })}
+                  onChanged={() => refreshDataset(selectedModelId)}
                 />
               ) : null}
             </AccordionDetails>
@@ -1288,6 +1342,7 @@ const ModelCreate = () => {
             </Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
               Bestätigte Vögel als Positiv-Boxen, reine Negativ-Bilder als leere Labels.
+              Wenn die P4 einen Vogel gemeldet hat und das Review keine Taube ergibt, zählt das Bild ebenfalls als Negativ.
               Train/Val zeitlich (neueste → Val). Kein Dedup.
             </Typography>
 

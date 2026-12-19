@@ -6,6 +6,7 @@ const Detection = require('../models/Detection');
 const logger = require('../utils/logger');
 const { getModel, onnxPath } = require('../utils/modelCatalog');
 const { appendReplayRun } = require('../utils/detectionBirds');
+const { toDataUrl } = require('../utils/detectionImageStore');
 
 const PYTHON = fs.existsSync(path.join(__dirname, '../../cv-service/venv/bin/python'))
   ? path.join(__dirname, '../../cv-service/venv/bin/python')
@@ -199,7 +200,7 @@ async function runReplay(modelId, state) {
       try {
         const boxes = [];
         for (const image of images) {
-          const found = await worker.detect(image.url);
+          const found = await worker.detect(toDataUrl(image.url) || image.url);
           found.forEach((box) => {
             boxes.push({ ...box, camera_source: image.camera_source });
           });

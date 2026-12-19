@@ -50,7 +50,7 @@ function boxStatusStyle(status) {
   if (status === 'too_far') {
     return { color: '#9c27b0', label: 'zu weit' };
   }
-  if (status === 'no_pigeon') {
+  if (status === 'no_pigeon' || status === 'rejected') {
     return { color: '#ed6c02', label: 'keine Taube' };
   }
   return { color: '#0288d1', label: 'unreviewed' };
@@ -63,10 +63,10 @@ function memberKeyOf(det) {
 
 function formatCurrentMeta(det, { imageField, boxes, modeLabel }) {
   const list = Array.isArray(boxes) ? boxes : [];
-  const neg = list.filter((b) => b.status === 'no_pigeon' || b.status === 'too_far').length;
+  const neg = list.filter((b) => b.status === 'no_pigeon' || b.status === 'rejected').length;
   const open = list.filter((b) => !b.status || b.status === 'unreviewed').length;
   const boxParts = [];
-  if (neg > 0) boxParts.push(`${neg}× keine Taube/zu weit`);
+  if (neg > 0) boxParts.push(`${neg}× keine Taube`);
   if (open > 0) boxParts.push(`${open}× unreviewed`);
   const focusStyle = det?.focusStatus ? boxStatusStyle(det.focusStatus) : null;
   const focusPart = focusStyle
@@ -115,7 +115,8 @@ function resolveImageSize(det, imageData) {
  * variant:
  * - classic: strict export-negative, 1 hash/doc (primary box)
  * - objects: loose filter, per-box aHash
- * Both: similar + detection crop, full history (no days/limit cap).
+ * - position: same camera pose and the same boxes (count + place on the frame)
+ * Hash variants: similar + detection crop, full history (no days/limit cap).
  */
 export default function NegativeDupesReview({
   enabled = true,
@@ -123,11 +124,14 @@ export default function NegativeDupesReview({
   variant = 'objects'
 }) {
   const isClassic = variant === 'classic';
+  const isPosition = variant === 'position';
   const [loading, setLoading] = useState(false);
   const [clusters, setClusters] = useState([]);
   const [scanned, setScanned] = useState(0);
   const [negatives, setNegatives] = useState(0);
+  const [selectedPose, setSelectedPose] = useState(null);
   const [selectedHash, setSelectedHash] = useState(null);
+  const [selectedSub, setSelectedSub] = useState(null);
   const [flipIndex, setFlipIndex] = useState(0);
   const [keepIds, setKeepIds] = useState(() => new Set());
   const [thumbUrl, setThumbUrl] = useState(null);
@@ -140,14 +144,64 @@ export default function NegativeDupesReview({
   const containerRef = useRef(null);
   const imageRef = useRef(null);
 
+  const poseBuckets = useMemo(() => {
+    if (!isPosition) return [];
+    const byPose = new Map();
+    for (const cluster of clusters) {
+      const key = cluster.camPoseKey || cluster.poseLabel || cluster.hash;
+      const label = cluster.camPoseLabel || cluster.poseLabel || 'Kameraposition';
+      if (!byPose.has(key)) {
+        byPose.set(key, {
+          key,
+          label,
+          count: 0,
+          firstAt: cluster.firstAt,
+          lastAt: cluster.lastAt,
+          thumbUrl: cluster.thumbUrl || null,
+          clusters: []
+        });
+      }
+      const bucket = byPose.get(key);
+      bucket.clusters.push(cluster);
+      bucket.count += cluster.count || 0;
+      if (!bucket.thumbUrl && cluster.thumbUrl) bucket.thumbUrl = cluster.thumbUrl;
+      if (cluster.firstAt && (!bucket.firstAt || cluster.firstAt < bucket.firstAt)) bucket.firstAt = cluster.firstAt;
+      if (cluster.lastAt && (!bucket.lastAt || cluster.lastAt > bucket.lastAt)) bucket.lastAt = cluster.lastAt;
+    }
+    return [...byPose.values()]
+      .map((bucket) => ({
+        ...bucket,
+        clusters: bucket.clusters.slice().sort((a, b) => (b.count || 0) - (a.count || 0))
+      }))
+      .sort((a, b) => b.count - a.count);
+  }, [clusters, isPosition]);
+
   const active = useMemo(
     () => clusters.find((c) => c.hash === selectedHash) || null,
     [clusters, selectedHash]
   );
+  const activeSub = useMemo(() => {
+    if (!isPosition || !selectedSub || !active) return null;
+    return (active.subgroups || []).find((sub) => sub.hash === selectedSub) || null;
+  }, [isPosition, selectedSub, active]);
+  const viewDetections = useMemo(() => {
+    if (activeSub?.detections) return activeSub.detections;
+    if (active?.detections) return active.detections;
+    if (!isPosition || !selectedPose) return [];
+    const pose = poseBuckets.find((bucket) => bucket.key === selectedPose);
+    return (pose?.clusters || [])
+      .flatMap((cluster) => cluster.detections || [])
+      .slice()
+      .sort((a, b) => {
+        const ta = a.processedAt ? new Date(a.processedAt).getTime() : 0;
+        const tb = b.processedAt ? new Date(b.processedAt).getTime() : 0;
+        return ta - tb;
+      });
+  }, [active, activeSub, isPosition, poseBuckets, selectedPose]);
 
   const detailNeighborIds = useMemo(
-    () => (active?.detections || []).map((d) => d.id).filter(Boolean),
-    [active]
+    () => viewDetections.map((d) => d.id).filter(Boolean),
+    [viewDetections]
   );
 
   const loadClusters = useCallback(async () => {
@@ -158,7 +212,7 @@ export default function NegativeDupesReview({
           days: 0,
           limit: 0,
           minCount: 2,
-          mode: 'similar',
+          mode: isPosition ? 'position' : 'similar',
           scope: 'detection',
           unit: isClassic ? 'doc' : 'box',
           strict: isClassic ? 1 : 0,
@@ -171,13 +225,22 @@ export default function NegativeDupesReview({
       setScanned(res.data.scanned || 0);
       setNegatives(res.data.negatives || 0);
       if (list.length) {
-        setSelectedHash(list[0].hash);
+        if (isPosition) {
+          setSelectedPose(list[0].camPoseKey || list[0].poseLabel || list[0].hash);
+          setSelectedHash(null);
+        } else {
+          setSelectedPose(null);
+          setSelectedHash(list[0].hash);
+        }
+        setSelectedSub(null);
         setFlipIndex(0);
         const seed = list[0].keepId
           || memberKeyOf(list[0].detections?.[0]);
         setKeepIds(seed ? new Set([String(seed)]) : new Set());
       } else {
+        setSelectedPose(null);
         setSelectedHash(null);
+        setSelectedSub(null);
         setKeepIds(new Set());
         setThumbUrl(null);
         setImageData(null);
@@ -188,7 +251,7 @@ export default function NegativeDupesReview({
     } finally {
       setLoading(false);
     }
-  }, [isClassic]);
+  }, [isClassic, isPosition]);
 
   useEffect(() => {
     if (!enabled) return undefined;
@@ -196,12 +259,12 @@ export default function NegativeDupesReview({
     return undefined;
   }, [enabled, loadClusters]);
 
-  const currentDet = active?.detections?.[flipIndex] || null;
+  const currentDet = viewDetections[flipIndex] || null;
   const currentId = currentDet?.id || null;
   const currentMemberKey = memberKeyOf(currentDet);
   const currentKept = Boolean(currentMemberKey && keepIds.has(currentMemberKey));
   const keepCount = keepIds.size;
-  const clusterSize = active?.detections?.length || 0;
+  const clusterSize = viewDetections.length;
 
   useEffect(() => {
     if (!enabled) return undefined;
@@ -235,14 +298,25 @@ export default function NegativeDupesReview({
 
   // Seed / reset keep marks when switching cluster.
   useEffect(() => {
-    if (!selectedHash) {
+    let members = [];
+    if (selectedHash) {
+      const cluster = clusters.find((c) => c.hash === selectedHash);
+      const sub = selectedSub
+        ? (cluster?.subgroups || []).find((item) => item.hash === selectedSub)
+        : null;
+      members = sub?.detections || cluster?.detections || [];
+    } else if (selectedPose) {
+      members = clusters
+        .filter((c) => (c.camPoseKey || c.poseLabel || c.hash) === selectedPose)
+        .flatMap((c) => c.detections || []);
+    }
+    if (!members.length) {
       setKeepIds(new Set());
       return;
     }
-    const cluster = clusters.find((c) => c.hash === selectedHash);
-    const seed = cluster?.keepId || memberKeyOf(cluster?.detections?.[0]);
+    const seed = memberKeyOf(members[0]);
     setKeepIds(seed ? new Set([String(seed)]) : new Set());
-  }, [selectedHash]); // eslint-disable-line react-hooks/exhaustive-deps -- only reset on cluster switch
+  }, [selectedHash, selectedSub, selectedPose]); // eslint-disable-line react-hooks/exhaustive-deps -- only reset on cluster switch
 
   const toggleKeepCurrent = () => {
     if (!currentMemberKey || deleting) return;
@@ -267,10 +341,19 @@ export default function NegativeDupesReview({
       const next = prev
         .map((c) => {
           const detections = (c.detections || []).filter((d) => !removeSet.has(String(d.id)));
-          if (detections.length === (c.detections || []).length) return c;
+          const subgroups = (c.subgroups || [])
+            .map((sub) => {
+              const subDetections = (sub.detections || []).filter((d) => !removeSet.has(String(d.id)));
+              return { ...sub, detections: subDetections, count: subDetections.length };
+            })
+            .filter((sub) => sub.count > 0);
+          if (detections.length === (c.detections || []).length && subgroups.length === (c.subgroups || []).length) {
+            return c;
+          }
           return {
             ...c,
             detections,
+            subgroups,
             count: detections.length,
             keepId: detections[0]?.id || null,
             sampleDetectionId: detections[0]?.id || null,
@@ -281,6 +364,11 @@ export default function NegativeDupesReview({
       setSelectedHash((prevHash) => {
         if (prevHash && next.some((c) => c.hash === prevHash)) return prevHash;
         return next[0]?.hash || null;
+      });
+      setSelectedSub((prevSub) => {
+        if (!prevSub) return null;
+        const still = next.some((c) => (c.subgroups || []).some((sub) => sub.hash === prevSub));
+        return still ? prevSub : null;
       });
       return next;
     });
@@ -407,8 +495,8 @@ export default function NegativeDupesReview({
   }, [currentDet, imageData, rendered]);
 
   const pruneCluster = async ({ keepMarked }) => {
-    if (!active) return;
-    const members = active.detections || [];
+    if (!viewDetections.length) return;
+    const members = viewDetections;
     if (members.length < (keepMarked ? 2 : 1)) {
       toast.info('Nichts zu löschen');
       return;
@@ -486,7 +574,7 @@ export default function NegativeDupesReview({
 
   if (!enabled) return null;
 
-  const modeLabel = 'Ähnliche Box';
+  const modeLabel = isPosition ? 'Gleiche Position' : 'Ähnliche Box';
 
   return (
     <Box>
@@ -501,14 +589,16 @@ export default function NegativeDupesReview({
         </Button>
         <Typography variant="body2" color="text.secondary">
           {clusters.length} Cluster · {negatives} Negativ · {scanned} gescannt (alle)
-          {isClassic ? ' · aHash · 1 Box/Doc · strikt' : ' · Box-Objekte'}
+          {isPosition ? ' · Position · ähnlich in Untergruppen' : isClassic ? ' · aHash · 1 Box/Doc · strikt' : ' · Box-Objekte'}
         </Typography>
       </Stack>
 
       <Alert severity="info" sx={{ mb: 1.5 }}>
-        {isClassic
-          ? 'Klassisch: ähnliche Detection-Box (größte Negativ-Box), 1 Hash pro Doc, strikt alle Birds negativ — volle Historie, kein Limit.'
-          : 'Jede Finding-Box einzeln (z.B. Schaufel- und Eimer-Cluster getrennt). Liste = Box-Ausschnitt; Löschen entfernt die ganze Detection.'}
+        {isPosition
+          ? 'Oben die Kameraposition. Darunter die Box-Gruppen, darunter ähnliche Bilder. Ein Klick filtert die Ansicht auf diese Ebene.'
+          : isClassic
+            ? 'Klassisch: ähnliche Detection-Box (größte Negativ-Box), 1 Hash pro Doc, strikt alle Birds negativ — volle Historie, kein Limit.'
+            : 'Jede Finding-Box einzeln (z.B. Schaufel- und Eimer-Cluster getrennt). Liste = Box-Ausschnitt; Löschen entfernt die ganze Detection.'}
       </Alert>
 
       {deleteProgress && (
@@ -524,44 +614,79 @@ export default function NegativeDupesReview({
         <Box sx={{ py: 4, textAlign: 'center' }}>
           <CircularProgress />
           <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
-            {isClassic
-              ? 'Negatives werden gescannt — kann etwas dauern…'
-              : 'Alle Negatives werden gescannt (Boxen schneiden & hashen) — kann einige Minuten dauern…'}
+            {isPosition
+              ? 'Positionen werden gruppiert, danach Ähnlichkeit innerhalb der Gruppe…'
+              : isClassic
+                ? 'Negatives werden gescannt — kann etwas dauern…'
+                : 'Alle Negatives werden gescannt (Boxen schneiden & hashen) — kann einige Minuten dauern…'}
           </Typography>
         </Box>
       ) : !clusters.length ? (
         <Alert severity="success">
-          {isClassic
-            ? 'Keine Duplikat-Cluster gefunden (mind. 2×).'
-            : 'Keine ähnlichen Detection-Ausschnitte (mind. 2×, Box nötig).'}
+          {isPosition
+            ? 'Keine Positionsgruppen gefunden (mind. 2×).'
+            : isClassic
+              ? 'Keine Duplikat-Cluster gefunden (mind. 2×).'
+              : 'Keine ähnlichen Detection-Ausschnitte (mind. 2×, Box nötig).'}
         </Alert>
       ) : (
         <Box sx={{ display: 'flex', gap: 2, flexDirection: { xs: 'column', md: 'row' } }}>
           <Paper
             variant="outlined"
             sx={{
-              width: { md: 300 },
+              width: { md: isPosition ? 360 : 300 },
               maxHeight: 420,
               overflow: 'auto',
               flexShrink: 0
             }}
           >
-            {clusters.map((c) => (
+            {(isPosition ? poseBuckets : [{ key: 'flat', clusters }]).map((pose) => (
+              <Box key={pose.key}>
+              {isPosition && (
+                <Box
+                  onClick={() => {
+                    if (deleting) return;
+                    setSelectedPose(pose.key);
+                    setSelectedHash(null);
+                    setSelectedSub(null);
+                    setFlipIndex(0);
+                  }}
+                  sx={{
+                    px: 1.25,
+                    py: 1,
+                    cursor: deleting ? 'default' : 'pointer',
+                    borderBottom: 1,
+                    borderColor: 'divider',
+                    bgcolor: selectedPose === pose.key && !selectedHash ? 'action.selected' : 'transparent',
+                    '&:hover': { bgcolor: deleting ? undefined : 'action.hover' }
+                  }}
+                >
+                  <Typography variant="body2" fontWeight={700}>
+                    {pose.count}× {pose.label}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary" display="block" noWrap>
+                    {pose.clusters.length} Gruppen · {formatWhen(pose.firstAt)} – {formatWhen(pose.lastAt)}
+                  </Typography>
+                </Box>
+              )}
+            {pose.clusters.map((c) => (
+              <Box key={c.hash}>
               <Box
-                key={c.hash}
                 onClick={() => {
                   if (deleting) return;
+                  setSelectedPose(c.camPoseKey || pose.key);
                   setSelectedHash(c.hash);
+                  setSelectedSub(null);
                   setFlipIndex(0);
-                  // keepIds reset via selectedHash effect
                 }}
                 sx={{
-                  px: 1.25,
+                  pl: isPosition ? 2.5 : 1.25,
+                  pr: 1.25,
                   py: 1,
                   cursor: deleting ? 'default' : 'pointer',
                   borderBottom: 1,
                   borderColor: 'divider',
-                  bgcolor: selectedHash === c.hash ? 'action.selected' : 'transparent',
+                  bgcolor: selectedHash === c.hash && !selectedSub ? 'action.selected' : 'transparent',
                   '&:hover': { bgcolor: deleting ? undefined : 'action.hover' },
                   display: 'flex',
                   alignItems: 'center',
@@ -596,18 +721,52 @@ export default function NegativeDupesReview({
                 </Box>
                 <Box sx={{ minWidth: 0, flex: 1 }}>
                   <Typography variant="body2" fontWeight={600}>
-                    {c.count}× ähnlich · Box{!isClassic ? ' · Objekt' : ''}
+                    {isPosition
+                      ? `${c.count}× ${c.poseLabel || 'gleiche Boxen'}`
+                      : `${c.count}× ähnlich · Box${!isClassic ? ' · Objekt' : ''}`}
                   </Typography>
                   <Typography variant="caption" color="text.secondary" display="block" noWrap>
                     {formatWhen(c.firstAt)} – {formatWhen(c.lastAt)}
                   </Typography>
                 </Box>
               </Box>
+              {isPosition && (c.subgroups || []).map((sub) => (
+                <Box
+                  key={sub.hash}
+                  onClick={() => {
+                    if (deleting) return;
+                    setSelectedPose(c.camPoseKey || pose.key);
+                    setSelectedHash(c.hash);
+                    setSelectedSub(sub.hash);
+                    setFlipIndex(0);
+                  }}
+                  sx={{
+                    pl: isPosition ? 4.5 : 4,
+                    pr: 1.25,
+                    py: 0.75,
+                    cursor: deleting ? 'default' : 'pointer',
+                    borderBottom: 1,
+                    borderColor: 'divider',
+                    bgcolor: selectedHash === c.hash && selectedSub === sub.hash ? 'action.selected' : 'transparent',
+                    '&:hover': { bgcolor: deleting ? undefined : 'action.hover' }
+                  }}
+                >
+                  <Typography variant="body2">
+                    {sub.kind === 'unique' ? `${sub.count}× einzeln` : `${sub.count}× ähnlich`}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary" display="block" noWrap>
+                    {formatWhen(sub.firstAt)} – {formatWhen(sub.lastAt)}
+                  </Typography>
+                </Box>
+              ))}
+              </Box>
+            ))}
+              </Box>
             ))}
           </Paper>
 
           <Box sx={{ flex: 1, minWidth: 0 }}>
-            {active && (
+            {viewDetections.length > 0 && (
               <>
                 <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }} flexWrap="wrap" useFlexGap>
                   <IconButton
@@ -617,10 +776,10 @@ export default function NegativeDupesReview({
                     <ArrowBackIcon />
                   </IconButton>
                   <Typography variant="body2">
-                    {flipIndex + 1} / {active.count}
+                    {flipIndex + 1} / {viewDetections.length}
                   </Typography>
                   <IconButton
-                    disabled={flipIndex >= active.count - 1 || deleting}
+                    disabled={flipIndex >= viewDetections.length - 1 || deleting}
                     onClick={() => setFlipIndex((i) => i + 1)}
                   >
                     <ArrowForwardIcon />
@@ -646,7 +805,7 @@ export default function NegativeDupesReview({
                     color="warning"
                     variant="contained"
                     startIcon={deleting ? <CircularProgress size={14} color="inherit" /> : <DeleteIcon />}
-                    disabled={deleting || active.count < 2 || keepCount >= active.count}
+                    disabled={deleting || viewDetections.length < 2 || keepCount >= viewDetections.length}
                     onClick={() => pruneCluster({ keepMarked: true })}
                   >
                     {deleteProgress
@@ -773,9 +932,9 @@ export default function NegativeDupesReview({
                   )}
                 </Paper>
 
-                {active.count > 1 && (
+                {viewDetections.length > 1 && (
                   <Stack direction="row" spacing={0.5} sx={{ mt: 1, flexWrap: 'wrap', maxWidth: 480 }} useFlexGap>
-                    {(active.detections || []).map((d, i) => {
+                    {viewDetections.map((d, i) => {
                       const key = memberKeyOf(d) || String(i);
                       const kept = keepIds.has(key);
                       const selected = i === flipIndex;
@@ -817,7 +976,7 @@ export default function NegativeDupesReview({
   );
 }
 
-/** Two tabs under ModelCreate step 6: classic rules + box-object clusters. */
+/** Step 6: classic hash, per-box hash, and same pose + same boxes. */
 export function NegativeDupesTabs({ enabled = true, onChanged }) {
   const [subTab, setSubTab] = useState(0);
   return (
@@ -826,18 +985,31 @@ export function NegativeDupesTabs({ enabled = true, onChanged }) {
         value={subTab}
         onChange={(_, value) => setSubTab(value)}
         sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}
+        variant="scrollable"
+        scrollButtons="auto"
       >
+        <Tab label="Gleiche Position" />
         <Tab label="Klassisch" />
         <Tab label="Box-Objekte" />
       </Tabs>
       {subTab === 0 ? (
         <>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+            Nach Kameraposition (1°). Darunter die Box-Gruppen, darunter Bilder, die sich ähnlich sind.
+            Nur „keine Taube“. Zu weit bleibt eine Taube und erscheint hier nicht.
+          </Typography>
+          <NegativeDupesReview variant="position" enabled={enabled} onChanged={onChanged} />
+        </>
+      ) : null}
+      {subTab === 1 ? (
+        <>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
             Ursprüngliche Regel: ähnlich · Detection, strikt export-negativ, 1 Hash pro Doc — volle Historie.
           </Typography>
           <NegativeDupesReview variant="classic" enabled={enabled} onChanged={onChanged} />
         </>
-      ) : (
+      ) : null}
+      {subTab === 2 ? (
         <>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
             Aktuell: jede Finding-Box einzeln (aHash), volle Historie, auch mit unreviewed Zweit-Box.
@@ -845,7 +1017,7 @@ export function NegativeDupesTabs({ enabled = true, onChanged }) {
           </Typography>
           <NegativeDupesReview variant="objects" enabled={enabled} onChanged={onChanged} />
         </>
-      )}
+      ) : null}
     </Box>
   );
 }

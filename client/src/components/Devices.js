@@ -131,6 +131,7 @@ const Devices = () => {
     deviceLayout: 'separate',
     location: { name: '', coordinates: { lat: 0, lng: 0 } },
     taubenschiesser: { ip: '', invertRotation: false, invertTilt: false, shootingTimeMs: 500, stabilizeTimeMs: 500, maxWaitBetweenMovesSeconds: 20, shootUseWater: true, shootUseLaser: true, shootUseAudio: false, shootUseFlash: false, shootLaserBlink: false, shootLaserBlinkMs: 100, postShotFovCalibrate: false },
+    monitorArmed: false,
     ...emptyCameraForm()
   });
   const navigate = useNavigate();
@@ -208,6 +209,7 @@ const Devices = () => {
           shootUseFlash: device.taubenschiesser?.shootUseFlash ?? false,
           postShotFovCalibrate: !!device.taubenschiesser?.postShotFovCalibrate
         },
+        monitorArmed: !!device.monitorArmed,
         ...camState
       });
     } else {
@@ -217,6 +219,7 @@ const Devices = () => {
         deviceLayout: 'separate',
         location: { name: '', coordinates: { lat: 0, lng: 0 } },
         taubenschiesser: { ip: '', invertRotation: false, invertTilt: false, shootingTimeMs: 500, stabilizeTimeMs: 500, maxWaitBetweenMovesSeconds: 20, shootUseWater: true, shootUseLaser: true, shootUseAudio: false, shootUseFlash: false, shootLaserBlink: false, shootLaserBlinkMs: 100, postShotFovCalibrate: false },
+        monitorArmed: false,
         ...emptyCameraForm()
       });
     }
@@ -816,6 +819,24 @@ const Devices = () => {
                   </Button>
                 )}
               </Box>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', mt: 0.5 }}>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={!!formData.monitorArmed}
+                    onChange={(e) => setFormData({
+                      ...formData,
+                      monitorArmed: e.target.checked
+                    })}
+                    color="error"
+                  />
+                }
+                label="Scharf (Armed)"
+              />
+              </Box>
+              <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.5 }}>
+                Scharf: bei Erkennung schießen. Sicher: nur Detection speichern.
+              </Typography>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
               <FormControlLabel
                 control={
@@ -893,7 +914,7 @@ const Devices = () => {
                       })}
                     />
                   }
-                  label="Laser blinkend"
+                  label="Laser blinkt"
                 />
                 <TextField
                   margin="dense"

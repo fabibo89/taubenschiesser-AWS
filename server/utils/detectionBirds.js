@@ -6,6 +6,11 @@
  */
 
 const LIVE_RUN_ID = 'live';
+/** Offline / batch YOLO26m cat pass (Master model, replay). */
+const YOLO_CHIP_BATCH_RUN_ID = 'yolo26m-cloud';
+/** IoU vs live bird: same spot → one review object, YOLO opinion stays in model_runs. */
+const YOLO_CHIP_MATCH_IOU = 0.45;
+const YOLO_CHIP_SAME_SPOT_IOU = 0.45;
 
 const BIRD_CLASSES = new Set([
   'bird',
@@ -15,7 +20,10 @@ const BIRD_CLASSES = new Set([
   'voegel',
   'pigeon',
   'taube',
-  'dove'
+  'dove',
+  'cat',
+  'cats',
+  'katze'
 ]);
 
 const CAMERA_SOURCES = new Set([
@@ -27,8 +35,18 @@ const CAMERA_SOURCES = new Set([
   'direct'
 ]);
 
-const REVIEW_STATUSES = new Set(['confirmed_pigeon', 'no_pigeon', 'too_far']);
-const NON_TRAIN_STATUSES = new Set(['no_pigeon', 'too_far']);
+const {
+  normalizeReviewStatus,
+  isCatClass,
+  isYoloChipBird,
+  birdClassOf,
+  docClassOf,
+  reviewKind,
+  isRejectedPigeon
+} = require('./reviewStatus');
+
+const REVIEW_STATUSES = new Set(['confirmed', 'rejected']);
+const NON_TRAIN_STATUSES = new Set(['rejected', 'no_pigeon']);
 
 function plain(value) {
   if (value && typeof value.toObject === 'function') return value.toObject();
@@ -103,8 +121,109 @@ function emptyReview() {
   return { status: null, source: null, at: null };
 }
 
+function isYolo26ModelName(name) {
+  return /yolo26/i.test(String(name || ''));
+}
+
+/** Side birds from Master YOLO26m cat boxes — same review lane as live cloud chip. */
+function yoloChipCandidateBirds(doc) {
+  return (doc?.birds || []).filter(
+    (bird) => bird
+      && bird.origin_run_id === YOLO_CHIP_BATCH_RUN_ID
+      && isCatClass(bird.class)
+  );
+}
+
+/**
+ * When Master YOLO flagged cat, chip list/Tinder use subjectKind+classification_status
+ * even if the live layer was ESP pigeon.
+ */
+function syncChipDocumentReview(doc) {
+  const chipBirds = yoloChipCandidateBirds(doc);
+  if (!chipBirds.length) return false;
+
+  const isChipConfirmed = (bird) => {
+    const s = bird?.review?.status;
+    return s === 'confirmed_chip' || (s === 'confirmed' && isCatClass(bird.class));
+  };
+  const isChipRejected = (bird) => {
+    const s = bird?.review?.status;
+    return s === 'no_chip' || (s === 'rejected' && isCatClass(bird.class));
+  };
+  const hasOpen = chipBirds.some((bird) => bird.review?.status == null || bird.review?.status === '');
+
+  if (chipBirds.some(isChipConfirmed)) {
+    doc.subjectKind = 'chip';
+    doc.classification_status = 'confirmed_chip';
+  } else if (!hasOpen && chipBirds.every(isChipRejected)) {
+    doc.subjectKind = 'chip';
+    doc.classification_status = 'no_chip';
+  } else if (hasOpen) {
+    doc.subjectKind = 'chip';
+    doc.classification_status = null;
+  } else {
+    return false;
+  }
+
+  if (typeof doc.markModified === 'function') {
+    doc.markModified('subjectKind');
+    doc.markModified('classification_status');
+  }
+  return true;
+}
+
+/**
+ * Denormalize list/Tinder filters from birds[].
+ * Separate c* chip birds keep doc "Offen" until reviewed; merged YOLO@live uses main only.
+ */
+function syncDocumentClassification(doc) {
+  if (!doc) return false;
+
+  const chipBirds = yoloChipCandidateBirds(doc);
+  if (chipBirds.length > 0) {
+    return syncChipDocumentReview(doc);
+  }
+
+  const birds = Array.isArray(doc.birds) ? doc.birds : [];
+  const anyOpen = birds.some(
+    (bird) => bird && (bird.review?.status == null || bird.review?.status === '')
+  );
+  if (anyOpen) {
+    doc.classification_status = null;
+    doc.subjectKind = reviewKind(docClassOf(doc));
+    if (typeof doc.markModified === 'function') {
+      doc.markModified('classification_status');
+      doc.markModified('subjectKind');
+    }
+    return true;
+  }
+
+  const main = birds.find((bird) => bird && bird.role === 'main');
+  if (main?.review?.status) {
+    doc.classification_status = main.review.status;
+    doc.subjectKind = reviewKind(birdClassOf(main, doc));
+    if (typeof doc.markModified === 'function') {
+      doc.markModified('classification_status');
+      doc.markModified('subjectKind');
+    }
+    return true;
+  }
+
+  return false;
+}
+
+function syncSubjectKind(doc) {
+  if (!doc) return doc;
+  if (syncDocumentClassification(doc)) return doc;
+  doc.subjectKind = reviewKind(docClassOf(doc));
+  if (typeof doc.markModified === 'function') {
+    doc.markModified('subjectKind');
+  }
+  return doc;
+}
+
 function reviewFromDocument(doc) {
-  const status = REVIEW_STATUSES.has(doc?.classification_status) ? doc.classification_status : null;
+  const status = normalizeReviewStatus(doc?.classification_status);
   if (!status) return emptyReview();
   return {
     status,
@@ -174,6 +293,7 @@ function attachLiveBirdLayer(doc, options = {}) {
       birds.push({
         bird_id: birdId,
         role: isMain ? 'main' : 'side',
+        class: det.class || 'bird',
         camera_source: box.camera_source,
         bbox: bbox || undefined,
         position: position || undefined,
@@ -193,6 +313,7 @@ function attachLiveBirdLayer(doc, options = {}) {
     birds.unshift({
       bird_id: mainBirdId,
       role: 'main',
+      class: targetBird.class || 'bird',
       camera_source: cameraSourceOf(targetBird, fallbackCamera),
       bbox,
       position,
@@ -247,6 +368,7 @@ function attachLiveBirdLayer(doc, options = {}) {
     };
   }
 
+  syncSubjectKind(doc);
   return doc;
 }
 
@@ -291,6 +413,228 @@ function nextBirdId(birds) {
     max += 1;
     return `b${max}`;
   };
+}
+
+function nextChipBirdId(birds) {
+  let max = 0;
+  (birds || []).forEach((bird) => {
+    const match = /^c(\d+)$/.exec(bird?.bird_id || '');
+    if (match) max = Math.max(max, Number(match[1]));
+  });
+  return () => {
+    max += 1;
+    return `c${max}`;
+  };
+}
+
+function findYoloChipBatchRuns(doc) {
+  return (doc?.model_runs || []).filter(
+    (run) => run
+      && run.run_id === YOLO_CHIP_BATCH_RUN_ID
+      && isYolo26ModelName(run.model?.name)
+  );
+}
+
+function liveBirdsForYoloDedupe(doc) {
+  return (doc?.birds || []).filter((bird) => bird && bird.bbox && !isYoloChipBird(bird));
+}
+
+function findLiveBirdSameSpot(doc, bbox) {
+  const box = copyBbox(bbox);
+  if (!box) return null;
+  let best = null;
+  let bestIou = 0;
+  liveBirdsForYoloDedupe(doc).forEach((bird) => {
+    const ib = copyBbox(bird.bbox);
+    if (!ib) return;
+    const score = iou(ib, box);
+    if (score >= YOLO_CHIP_SAME_SPOT_IOU && score > bestIou) {
+      bestIou = score;
+      best = bird;
+    }
+  });
+  return best;
+}
+
+/** Live Cloud YOLO: batch-merge sometimes leaves extra cat boxes without bird_id on run "live". */
+function attachOrphanLiveYoloCatBoxes(doc) {
+  if (doc?.detection_authority === 'esp') return false;
+  const live = (doc?.model_runs || []).find(
+    (run) => run && run.run_id === LIVE_RUN_ID && isYolo26ModelName(run.model?.name)
+  );
+  if (!live || !Array.isArray(live.boxes)) return false;
+
+  if (!Array.isArray(doc.birds)) doc.birds = [];
+  const allocateChipId = nextChipBirdId(doc.birds);
+  const fallbackCamera = doc.camera_source;
+  let changed = false;
+
+  live.boxes.forEach((box) => {
+    if (!box || !isCatClass(box.class) || box.bird_id) return;
+    const bbox = copyBbox(box.bbox);
+    if (!bbox) return;
+
+    const sameSpotLive = findLiveBirdSameSpot(doc, bbox);
+    if (sameSpotLive) {
+      if (box.bird_id !== sameSpotLive.bird_id) {
+        box.bird_id = sameSpotLive.bird_id;
+        changed = true;
+      }
+      const conf = num(box.confidence);
+      if (conf != null) {
+        sameSpotLive.yoloCatConfidence = conf;
+        changed = true;
+      }
+      return;
+    }
+
+    const birdId = allocateChipId();
+    doc.birds.push({
+      bird_id: birdId,
+      role: 'side',
+      class: 'cat',
+      camera_source: cameraSourceOf(box, fallbackCamera),
+      bbox,
+      position: copyPosition(box.position) || positionFromBbox(bbox),
+      confidence: num(box.confidence),
+      review: emptyReview(),
+      origin_run_id: YOLO_CHIP_BATCH_RUN_ID
+    });
+    box.bird_id = birdId;
+    changed = true;
+  });
+
+  return changed;
+}
+
+/** Drop c* birds that sit on the same box as an existing live bird. */
+function pruneYoloChipBirdsOverlappingLive(doc) {
+  if (!Array.isArray(doc?.birds)) return false;
+  const removeIds = new Set();
+  yoloChipCandidateBirds(doc).forEach((chip) => {
+    if (findLiveBirdSameSpot(doc, chip.bbox)) removeIds.add(chip.bird_id);
+  });
+  if (!removeIds.size) return false;
+  doc.birds = doc.birds.filter((bird) => bird && !removeIds.has(bird.bird_id));
+  (doc.model_runs || []).forEach((run) => {
+    if (run?.run_id !== YOLO_CHIP_BATCH_RUN_ID) return;
+    (run.boxes || []).forEach((box) => {
+      if (!box || !removeIds.has(box.bird_id)) return;
+      const live = findLiveBirdSameSpot(doc, box.bbox);
+      if (live) box.bird_id = live.bird_id;
+    });
+  });
+  return true;
+}
+
+/**
+ * Materialize Master YOLO26m cat boxes as reviewable chip birds (birds[] + box.bird_id).
+ */
+function attachYoloChipBirdLayer(doc) {
+  if (!doc) return doc;
+  attachLiveBirdLayer(doc);
+  const runs = findYoloChipBatchRuns(doc);
+
+  if (!Array.isArray(doc.birds)) doc.birds = [];
+  let changed = pruneYoloChipBirdsOverlappingLive(doc);
+  changed = attachOrphanLiveYoloCatBoxes(doc) || changed;
+  const allocateChipId = nextChipBirdId(doc.birds);
+  const fallbackCamera = doc.camera_source;
+
+  runs.forEach((run) => {
+    const boxes = Array.isArray(run.boxes) ? run.boxes : [];
+    boxes.forEach((box) => {
+      if (!box || !isCatClass(box.class)) return;
+      const bbox = copyBbox(box.bbox);
+      if (!bbox) return;
+
+      const sameSpotLive = findLiveBirdSameSpot(doc, bbox);
+      if (sameSpotLive) {
+        if (box.bird_id !== sameSpotLive.bird_id) {
+          box.bird_id = sameSpotLive.bird_id;
+          changed = true;
+        }
+        const conf = num(box.confidence);
+        if (conf != null) {
+          sameSpotLive.yoloCatConfidence = conf;
+          changed = true;
+        }
+        return;
+      }
+
+      let bird = null;
+      if (box.bird_id) {
+        bird = doc.birds.find((entry) => entry && entry.bird_id === box.bird_id);
+        if (bird && !isYoloChipBird(bird)) bird = null;
+      }
+      if (!bird) {
+        bird = doc.birds.find((entry) => {
+          if (!entry || entry.origin_run_id !== YOLO_CHIP_BATCH_RUN_ID) return false;
+          const eb = copyBbox(entry.bbox);
+          return eb && iou(eb, bbox) >= YOLO_CHIP_MATCH_IOU;
+        });
+      }
+      if (!bird) {
+        const birdId = allocateChipId();
+        bird = {
+          bird_id: birdId,
+          role: 'side',
+          class: 'cat',
+          camera_source: cameraSourceOf(box, fallbackCamera),
+          bbox,
+          position: copyPosition(box.position) || positionFromBbox(bbox),
+          confidence: num(box.confidence),
+          review: emptyReview(),
+          origin_run_id: YOLO_CHIP_BATCH_RUN_ID
+        };
+        doc.birds.push(bird);
+        changed = true;
+      } else if (!bird.origin_run_id) {
+        bird.origin_run_id = YOLO_CHIP_BATCH_RUN_ID;
+        changed = true;
+      }
+
+      if (box.bird_id !== bird.bird_id) {
+        box.bird_id = bird.bird_id;
+        changed = true;
+      }
+      if (!bird.bbox) {
+        bird.bbox = bbox;
+        changed = true;
+      }
+      if (bird.confidence == null && num(box.confidence) != null) {
+        bird.confidence = num(box.confidence);
+        changed = true;
+      }
+    });
+  });
+
+  changed = pruneYoloChipBirdsOverlappingLive(doc) || changed;
+
+  const main = (doc.birds || []).find((bird) => bird && bird.role === 'main');
+  const yoloChips = yoloChipCandidateBirds(doc);
+  if (
+    main
+    && !isYoloChipBird(main)
+    && doc.detection_authority === 'esp'
+    && yoloChips.length
+    && (main.review?.status === 'confirmed_chip' || main.review?.status === 'no_chip')
+    && yoloChips.some((bird) => bird.review?.status === 'confirmed_chip' || bird.review?.status === 'no_chip')
+  ) {
+    main.review = emptyReview();
+    main.class = 'bird';
+    const det = (doc.detections || []).find((entry) => entry && entry.bird_id === main.bird_id);
+    if (det && isCatClass(det.class)) det.class = 'bird';
+    changed = true;
+  }
+
+  syncSubjectKind(doc);
+  if (changed && typeof doc.markModified === 'function') {
+    doc.markModified('birds');
+    doc.markModified('model_runs');
+    doc.markModified('detections');
+  }
+  return doc;
 }
 
 function runExists(doc, modelName) {
@@ -413,20 +757,53 @@ function appendReplayRun(doc, options = {}) {
   return { doc, skipped: false, created: created.length };
 }
 
+/** too_far is a flag on a confirmed pigeon, not its own review status. */
+function resolveReview(status, tooFar, className) {
+  if (status == null || status === '') return { status: null, tooFar: false };
+
+  if (status === 'confirmed_pigeon') {
+    return { status: 'confirmed_pigeon', tooFar: tooFar === true };
+  }
+  if (status === 'confirmed_chip') {
+    return { status: 'confirmed_chip', tooFar: false };
+  }
+  if (status === 'no_pigeon' || status === 'no_chip') {
+    return { status, tooFar: false };
+  }
+  if (status === 'too_far') {
+    return { status: 'confirmed_pigeon', tooFar: true };
+  }
+
+  // Legacy generic confirm/reject → store pigeon vs chip explicitly
+  if (status === 'confirmed') {
+    if (isCatClass(className)) return { status: 'confirmed_chip', tooFar: false };
+    return { status: 'confirmed_pigeon', tooFar: tooFar === true };
+  }
+  if (status === 'rejected') {
+    return { status: isCatClass(className) ? 'no_chip' : 'no_pigeon', tooFar: false };
+  }
+
+  return { status: null, tooFar: false };
+}
+
 /**
  * Tinder writes the verdict on the main bird and mirrors it to classification_status.
  * Side birds stay untouched. Old documents grow a live run on first classify.
  */
-function applyMainReview(doc, { status, source = 'tinder', at = new Date() } = {}) {
+function applyMainReview(doc, { status, tooFar = false, source = 'tinder', at = new Date() } = {}) {
   if (!doc) return doc;
   attachLiveBirdLayer(doc);
-  const normalized = REVIEW_STATUSES.has(status) ? status : null;
+  const main = (doc.birds || []).find((bird) => bird.role === 'main');
+  const resolved = resolveReview(status, tooFar, birdClassOf(main, doc));
+  const normalized = resolved.status;
   const when = normalized ? (at ? new Date(at) : new Date()) : null;
   doc.classification_status = normalized;
   doc.classifiedAt = when;
+  doc.tooFar = resolved.tooFar;
 
-  const main = (doc.birds || []).find((bird) => bird.role === 'main');
   if (main) {
+    if (!main.class) main.class = birdClassOf(main, doc);
+    main.tooFar = resolved.tooFar;
     main.review = {
       status: normalized,
       source: normalized ? source : null,
@@ -435,11 +812,38 @@ function applyMainReview(doc, { status, source = 'tinder', at = new Date() } = {
     if (doc.target_bird) doc.target_bird.bird_id = main.bird_id;
   }
 
+  if (source === 'tinder' && normalized && main) {
+    yoloChipCandidateBirds(doc).forEach((bird) => {
+      if (bird.review?.status == null || bird.review?.status === '') {
+        bird.review = {
+          status: normalized,
+          source,
+          at: when
+        };
+      }
+    });
+  }
+
   if (typeof doc.markModified === 'function') {
     doc.markModified('birds');
     doc.markModified('model_runs');
     doc.markModified('detections');
     doc.markModified('target_bird');
+  }
+  syncSubjectKind(doc);
+
+  // Tinder: one swipe closes the card (incl. open c* chip birds synced above).
+  if (source === 'tinder' && normalized) {
+    doc.classification_status = normalized;
+    if (normalized === 'confirmed_chip' || normalized === 'no_chip') {
+      doc.subjectKind = 'chip';
+    } else if (main) {
+      doc.subjectKind = reviewKind(birdClassOf(main, doc));
+    }
+    if (typeof doc.markModified === 'function') {
+      doc.markModified('classification_status');
+      doc.markModified('subjectKind');
+    }
   }
   return doc;
 }
@@ -447,13 +851,16 @@ function applyMainReview(doc, { status, source = 'tinder', at = new Date() } = {
 /**
  * Review a single side bird. Does not change classification_status / main.
  */
-function applySideReview(doc, { birdId, status, source = 'side-review', at = new Date() } = {}) {
+function applySideReview(doc, { birdId, status, tooFar = false, source = 'side-review', at = new Date() } = {}) {
   if (!doc || !birdId) return null;
   attachLiveBirdLayer(doc);
   const bird = (doc.birds || []).find((entry) => entry.role === 'side' && entry.bird_id === birdId);
   if (!bird) return null;
-  const normalized = REVIEW_STATUSES.has(status) ? status : null;
+  const resolved = resolveReview(status, tooFar, birdClassOf(bird, doc));
+  const normalized = resolved.status;
   const when = normalized ? (at ? new Date(at) : new Date()) : null;
+  if (!bird.class) bird.class = birdClassOf(bird, doc);
+  bird.tooFar = resolved.tooFar;
   bird.review = {
     status: normalized,
     source: normalized ? source : null,
@@ -472,6 +879,7 @@ function applySideReview(doc, { birdId, status, source = 'side-review', at = new
 function applyBirdReview(doc, {
   birdId,
   status,
+  tooFar = false,
   source = 'size-filter',
   at = new Date()
 } = {}) {
@@ -484,13 +892,18 @@ function applyBirdReview(doc, {
     status: bird.review?.status ?? null,
     source: bird.review?.source ?? null,
     at: bird.review?.at || null,
+    tooFar: bird.tooFar === true,
+    docTooFar: doc.tooFar === true,
     classification_status: doc.classification_status ?? null,
     classifiedAt: doc.classifiedAt || null,
     role: bird.role
   };
 
-  const normalized = REVIEW_STATUSES.has(status) ? status : null;
+  const resolved = resolveReview(status, tooFar, birdClassOf(bird, doc));
+  const normalized = resolved.status;
   const when = normalized ? (at ? new Date(at) : new Date()) : null;
+  if (!bird.class) bird.class = birdClassOf(bird, doc);
+  bird.tooFar = resolved.tooFar;
   bird.review = {
     status: normalized,
     source: normalized ? source : null,
@@ -500,6 +913,8 @@ function applyBirdReview(doc, {
   if (bird.role === 'main') {
     doc.classification_status = normalized;
     doc.classifiedAt = when;
+    doc.tooFar = resolved.tooFar;
+    syncSubjectKind(doc);
   }
 
   if (typeof doc.markModified === 'function') {
@@ -509,21 +924,61 @@ function applyBirdReview(doc, {
   return { bird, previous };
 }
 
+function setBirdClass(doc, { birdId, className } = {}) {
+  if (!doc || !birdId) return null;
+  const nextClass = isCatClass(className) ? 'cat' : 'bird';
+  attachLiveBirdLayer(doc);
+  const bird = (doc.birds || []).find((entry) => entry && entry.bird_id === birdId);
+  if (!bird) return null;
+  bird.class = nextClass;
+  bird.tooFar = false;
+  bird.review = emptyReview();
+  const det = (doc.detections || []).find((entry) => entry && entry.bird_id === birdId);
+  if (det) det.class = nextClass;
+  if (doc.target_bird && doc.target_bird.bird_id === birdId) doc.target_bird.class = nextClass;
+  (doc.model_runs || []).forEach((run) => {
+    (run.boxes || []).forEach((box) => {
+      if (box && box.bird_id === birdId) box.class = nextClass;
+    });
+  });
+  if (bird.role === 'main') {
+    doc.classification_status = null;
+    doc.classifiedAt = null;
+    doc.tooFar = false;
+    syncSubjectKind(doc);
+  }
+  if (typeof doc.markModified === 'function') {
+    doc.markModified('birds');
+    doc.markModified('detections');
+    doc.markModified('model_runs');
+    doc.markModified('target_bird');
+  }
+  return bird;
+}
+
 function restoreBirdReview(doc, { birdId, previous } = {}) {
   if (!doc || !birdId || !previous) return null;
   attachLiveBirdLayer(doc);
   const bird = (doc.birds || []).find((entry) => entry.bird_id === birdId);
   if (!bird) return null;
 
+  const restored = resolveReview(previous.status, previous.tooFar, birdClassOf(bird, doc));
+  bird.tooFar = restored.tooFar;
   bird.review = {
-    status: previous.status ?? null,
+    status: restored.status,
     source: previous.source ?? null,
     at: previous.at ? new Date(previous.at) : null
   };
 
   if (bird.role === 'main' || previous.role === 'main') {
-    doc.classification_status = previous.classification_status ?? null;
+    const rawDocStatus = Object.prototype.hasOwnProperty.call(previous, 'classification_status')
+      ? previous.classification_status
+      : previous.status;
+    const docStatus = resolveReview(rawDocStatus, previous.docTooFar, birdClassOf(bird, doc));
+    doc.classification_status = docStatus.status;
     doc.classifiedAt = previous.classifiedAt ? new Date(previous.classifiedAt) : null;
+    doc.tooFar = docStatus.tooFar;
+    syncSubjectKind(doc);
   }
 
   if (typeof doc.markModified === 'function') {
@@ -552,12 +1007,20 @@ function applyNewBoxReview(doc, {
   const box = run.boxes[boxIndex];
   if (box.bird_id) return null;
 
-  const status = action === 'confirm_pigeon' ? 'confirmed_pigeon' : 'no_pigeon';
+  const status = action === 'confirm_chip'
+    ? 'confirmed_chip'
+    : action === 'confirm_pigeon' || action === 'confirm'
+      ? 'confirmed_pigeon'
+      : action === 'no_chip'
+        ? 'no_chip'
+        : action === 'no_pigeon'
+          ? 'no_pigeon'
+          : 'rejected';
   const when = at ? new Date(at) : new Date();
   let bird = null;
   let created = false;
 
-  if (status === 'confirmed_pigeon') {
+  if (status === 'confirmed') {
     const allocateId = nextBirdId(doc.birds);
     const birdId = allocateId();
     const bbox = copyBbox(box.bbox) || bboxFrom(box);
@@ -565,6 +1028,7 @@ function applyNewBoxReview(doc, {
     bird = {
       bird_id: birdId,
       role: 'side',
+      class: box.class || 'bird',
       camera_source: cameraSourceOf(box, 'unknown'),
       bbox: bbox || undefined,
       position,
@@ -624,17 +1088,24 @@ function restoreNewBoxReview(doc, {
 
 module.exports = {
   LIVE_RUN_ID,
+  YOLO_CHIP_BATCH_RUN_ID,
   REVIEW_STATUSES,
   NON_TRAIN_STATUSES,
   hasLiveRun,
   attachLiveBirdLayer,
+  attachYoloChipBirdLayer,
+  yoloChipCandidateBirds,
   applyMainReview,
   applySideReview,
   applyBirdReview,
   restoreBirdReview,
   applyNewBoxReview,
   restoreNewBoxReview,
+  setBirdClass,
   appendReplayRun,
   sameBird,
-  isBirdClass
+  isBirdClass,
+  syncSubjectKind,
+  syncChipDocumentReview,
+  syncDocumentClassification
 };

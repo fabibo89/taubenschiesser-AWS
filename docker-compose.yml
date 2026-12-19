@@ -31,8 +31,11 @@ services:
       JWT_SECRET: your-super-secret-jwt-key-change-in-production
       CLIENT_URL: http://localhost:3000
       CV_SERVICE_URL: http://cv-service:8000
+      DETECTION_IMAGE_DIR: /data/detection-images
     ports:
       - "5001:5000"
+    volumes:
+      - ./data/detection-images:/data/detection-images
     depends_on:
       - mongodb
       - cv-service

@@ -7,7 +7,15 @@ const Device = require('../models/Device');
 const { authenticateToken } = require('../middleware/auth');
 const logger = require('../utils/logger');
 const { findDuplicateGroups } = require('../utils/duplicateDetections');
-const { applyMainReview, attachLiveBirdLayer, applySideReview } = require('../utils/detectionBirds');
+const {
+  applyMainReview,
+  attachLiveBirdLayer,
+  attachYoloChipBirdLayer,
+  applySideReview,
+  setBirdClass,
+  syncSubjectKind
+} = require('../utils/detectionBirds');
+const { isCatClass, normalizeReviewStatus, applyListClassificationFilter } = require('../utils/reviewStatus');
 const {
   hashImageUrl,
   isSlavePhoto,
@@ -15,6 +23,13 @@ const {
   buildSlaveDuplicateClusters
 } = require('../utils/slavePhotoDuplicates');
 const { resolveLiveSensors, applyLiveSensor } = require('../utils/espP4Health');
+const {
+  presentDetection,
+  hydrateDetectionImages,
+  toDataUrl,
+  deleteStoredRef,
+  removeDetectionsAndImages
+} = require('../utils/detectionImageStore');
 const cvServiceUrl = process.env.CV_SERVICE_URL || 'http://localhost:8000';
 
 /** Enrich a detection doc with esp_rot, esp_tilt, is_target_bird for display. Uses cv-service (single source of truth). */
@@ -60,11 +75,11 @@ function pickDetectionImages(detection) {
     detection.raspberry_pi_image?.url ||
     null;
 
-  return {
+  return hydrateDetectionImages({
     image: imageUrl ? { url: imageUrl } : null,
     zoomed_image: zoomedUrl ? { url: zoomedUrl } : null,
     image_info: detection.image_info || null
-  };
+  });
 }
 
 const router = express.Router();
@@ -228,7 +243,7 @@ router.post('/detect', upload.single('image'), async (req, res) => {
     // Emit real-time update
     const io = req.app.get('io');
     if (io) {
-      io.to(`device-${device._id}`).emit('new-detection', detection);
+      io.to(`device-${device._id}`).emit('new-detection', presentDetection(detection));
     }
 
     res.json({
@@ -284,7 +299,17 @@ function parseQueryDay(dateStr, endOfDay) {
 // Get detection history
 router.get('/detections', authenticateToken, async (req, res) => {
   try {
-    const { deviceId, page = 1, limit = 20, classificationStatus, rotation, tilt, dateFrom, dateTo } = req.query;
+    const {
+      deviceId,
+      detectionId: detectionIdQuery,
+      page = 1,
+      limit = 20,
+      classificationStatus,
+      rotation,
+      tilt,
+      dateFrom,
+      dateTo
+    } = req.query;
     const limitNum = Math.min(parseInt(limit, 10) || 20, 1000);
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const skip = (pageNum - 1) * limitNum;
@@ -296,6 +321,33 @@ router.get('/detections', authenticateToken, async (req, res) => {
     let query = {
       device: { $in: deviceIds }
     };
+
+    const detectionIdStr = String(
+      Array.isArray(detectionIdQuery) ? detectionIdQuery[0] : (detectionIdQuery || '')
+    ).trim();
+    if (detectionIdStr) {
+      if (/^[a-fA-F0-9]{24}$/.test(detectionIdStr)) {
+        query._id = detectionIdStr;
+      } else if (/^[a-fA-F0-9]{4,23}$/i.test(detectionIdStr)) {
+        query.$expr = {
+          $regexMatch: {
+            input: { $toString: '$_id' },
+            regex: `^${detectionIdStr}`,
+            options: 'i'
+          }
+        };
+      } else {
+        return res.json({
+          detections: [],
+          pagination: {
+            page: pageNum,
+            limit: limitNum,
+            total: 0,
+            pages: 0
+          }
+        });
+      }
+    }
 
     if (deviceId) {
       const deviceIdStr = String(Array.isArray(deviceId) ? deviceId[0] : deviceId).trim();
@@ -334,16 +386,8 @@ router.get('/detections', authenticateToken, async (req, res) => {
       if (to) query.processedAt.$lte = to;
     }
 
-    // Filter by classification status
     if (classificationStatus) {
-      if (classificationStatus === 'unclassified') {
-        query.$or = [
-          { classification_status: null },
-          { classification_status: { $exists: false } }
-        ];
-      } else {
-        query.classification_status = classificationStatus;
-      }
+      applyListClassificationFilter(query, classificationStatus);
     }
 
     // Filter by camera position (exact match for rotation and tilt pair)
@@ -356,15 +400,17 @@ router.get('/detections', authenticateToken, async (req, res) => {
       }
     }
 
-    // Lean list: no image payloads, no CV angle enrichment (that blocked filters for minutes when CV was slow/down).
-    const detections = await Detection.find(query)
-      .select('_id device processedAt classification_status processingTime detections target_bird temperature camera_position model image_info zoom_factor camera_source shotFired shootActive watertank detection_authority esp_parallel fovCalibration preShootPhotos.cameraName preShootPhotos.role scanPhotos.cameraName scanPhotos.role')
-      .sort({ processedAt: -1 })
-      .skip(skip)
-      .limit(limitNum)
-      .populate('device', 'name deviceId type camera');
-
-    const total = await Detection.countDocuments(query);
+    const listSelect = '_id device processedAt classification_status subjectKind tooFar processingTime detections target_bird birds temperature camera_position model image_info zoom_factor camera_source shotFired shootActive watertank detection_authority esp_parallel fovCalibration preShootPhotos.cameraName preShootPhotos.role scanPhotos.cameraName scanPhotos.role';
+    const [detections, total] = await Promise.all([
+      Detection.find(query)
+        .select(listSelect)
+        .sort({ processedAt: -1 })
+        .skip(skip)
+        .limit(limitNum)
+        .populate('device', 'name deviceId type camera')
+        .lean(),
+      Detection.countDocuments(query)
+    ]);
 
     res.json({
       detections,
@@ -490,8 +536,9 @@ router.get('/detections/nearest-at-position', authenticateToken, async (req, res
 // Get unclassified detections for Tinder view (must be before /detections/:id)
 router.get('/detections/unclassified', authenticateToken, async (req, res) => {
   try {
-    const { limit = 50 } = req.query;
+    const { limit = 50, mode = 'pigeon' } = req.query;
     const limitNum = Math.min(parseInt(limit, 10) || 50, 100);
+    const chipMode = String(mode).toLowerCase() === 'chip';
 
     // Get all devices owned by user
     const devices = await Device.find({ owner: req.user.userId }).select('_id');
@@ -504,7 +551,12 @@ router.get('/detections/unclassified', authenticateToken, async (req, res) => {
 
     const filter = {
       device: { $in: deviceIds },
-      classification_status: null
+      subjectKind: chipMode ? 'chip' : 'pigeon',
+      $or: [
+        { classification_status: null },
+        { classification_status: { $exists: false } },
+        { classification_status: 'unclassified' }
+      ]
     };
 
     // Metadata only; images are loaded per card via GET /detections/:id/image.
@@ -512,7 +564,7 @@ router.get('/detections/unclassified', authenticateToken, async (req, res) => {
     // while keeping the query index-friendly.
     const [detections, total] = await Promise.all([
       Detection.find(filter)
-        .select('_id device image_info detections target_bird processedAt processingTime camera_position shotFired shootActive watertank detection_authority esp_parallel')
+        .select('_id device image_info detections target_bird birds classification_status processedAt processingTime camera_position shotFired shootActive watertank detection_authority esp_parallel')
         .sort({ processedAt: -1 })
         .limit(limitNum)
         .populate('device', 'name deviceId type')
@@ -607,7 +659,7 @@ router.post('/detections/duplicates/delete', authenticateToken, async (req, res)
       return res.status(403).json({ error: 'Access denied' });
     }
 
-    const result = await Detection.deleteMany({
+    const result = await removeDetectionsAndImages(Detection, {
       _id: { $in: ids },
       device: { $in: deviceIds }
     });
@@ -665,33 +717,70 @@ router.get('/detections/statistics', authenticateToken, async (req, res) => {
           device: 1,
           processedAt: 1,
           classification_status: 1,
-          temperature: 1
+          temperature: 1,
+          targetClass: { $toLower: { $ifNull: ['$target_bird.class', 'bird'] } }
         }
       },
       {
         $addFields: {
           date: { $dateToString: { format: '%Y-%m-%d', date: '$processedAt' } },
-          classification: { $ifNull: ['$classification_status', 'unclassified'] }
+          classification: { $ifNull: ['$classification_status', 'unclassified'] },
+          isCat: { $in: ['$targetClass', ['cat', 'cats', 'katze']] }
         }
       },
       {
         $group: {
           _id: { device: '$device', date: '$date' },
           unclassified: {
-            $sum: { $cond: [{ $eq: ['$classification', 'unclassified'] }, 1, 0] }
+            $sum: { $cond: [{ $in: ['$classification', ['unclassified', null]] }, 1, 0] }
           },
           confirmed_pigeon: {
-            $sum: { $cond: [{ $eq: ['$classification', 'confirmed_pigeon'] }, 1, 0] }
+            $sum: {
+              $cond: [{
+                $or: [
+                  { $eq: ['$classification', 'confirmed_pigeon'] },
+                  { $and: [{ $eq: ['$classification', 'confirmed'] }, { $eq: ['$isCat', false] }] }
+                ]
+              }, 1, 0]
+            }
+          },
+          confirmed_chip: {
+            $sum: {
+              $cond: [{
+                $or: [
+                  { $eq: ['$classification', 'confirmed_chip'] },
+                  { $and: [{ $eq: ['$classification', 'confirmed'] }, { $eq: ['$isCat', true] }] }
+                ]
+              }, 1, 0]
+            }
           },
           no_pigeon: {
-            $sum: { $cond: [{ $eq: ['$classification', 'no_pigeon'] }, 1, 0] }
+            $sum: {
+              $cond: [{
+                $or: [
+                  { $eq: ['$classification', 'no_pigeon'] },
+                  { $and: [{ $eq: ['$classification', 'rejected'] }, { $eq: ['$isCat', false] }] }
+                ]
+              }, 1, 0]
+            }
+          },
+          no_chip: {
+            $sum: {
+              $cond: [{
+                $or: [
+                  { $eq: ['$classification', 'no_chip'] },
+                  { $and: [{ $eq: ['$classification', 'rejected'] }, { $eq: ['$isCat', true] }] }
+                ]
+              }, 1, 0]
+            }
           },
           sum_temp_pigeon: {
             $sum: {
               $cond: [
                 {
                   $and: [
-                    { $eq: ['$classification', 'confirmed_pigeon'] },
+                    { $in: ['$classification', ['confirmed_pigeon', 'confirmed']] },
+                    { $eq: ['$isCat', false] },
                     { $ne: ['$temperature', null] },
                     { $in: [{ $type: '$temperature' }, ['double', 'int', 'long']] }
                   ]
@@ -706,7 +795,8 @@ router.get('/detections/statistics', authenticateToken, async (req, res) => {
               $cond: [
                 {
                   $and: [
-                    { $eq: ['$classification', 'confirmed_pigeon'] },
+                    { $in: ['$classification', ['confirmed_pigeon', 'confirmed']] },
+                    { $eq: ['$isCat', false] },
                     { $ne: ['$temperature', null] },
                     { $in: [{ $type: '$temperature' }, ['double', 'int', 'long']] }
                   ]
@@ -727,7 +817,9 @@ router.get('/detections/statistics', authenticateToken, async (req, res) => {
               date: '$_id.date',
               unclassified: '$unclassified',
               confirmed_pigeon: '$confirmed_pigeon',
+              confirmed_chip: '$confirmed_chip',
               no_pigeon: '$no_pigeon',
+              no_chip: '$no_chip',
               avg_temp_pigeon: {
                 $cond: [
                   { $gt: ['$count_temp_pigeon', 0] },
@@ -934,8 +1026,9 @@ router.get('/detections/:id', authenticateToken, async (req, res) => {
       return res.status(403).json({ error: 'Access denied' });
     }
 
+    attachYoloChipBirdLayer(detection);
     await enrichDetectionForResponse(detection, detection.device);
-    res.json(detection);
+    res.json(presentDetection(detection));
   } catch (error) {
     logger.error('Get detection error:', error);
     res.status(500).json({ error: 'Server error' });
@@ -968,7 +1061,7 @@ router.patch('/detections/:id', authenticateToken, async (req, res) => {
     await detection.save();
 
     await enrichDetectionForResponse(detection, detection.device);
-    res.json(detection);
+    res.json(presentDetection(detection));
   } catch (error) {
     logger.error('Patch detection error:', error);
     res.status(500).json({ error: 'Server error' });
@@ -990,7 +1083,7 @@ router.delete('/detections/:id', authenticateToken, async (req, res) => {
       return res.status(403).json({ error: 'Access denied' });
     }
 
-    await Detection.deleteOne({ _id: detection._id });
+    await removeDetectionsAndImages(Detection, { _id: detection._id });
 
     res.json({ message: 'Detection deleted successfully' });
   } catch (error) {
@@ -1017,32 +1110,51 @@ router.patch('/detections/:id/classify', authenticateToken, async (req, res) => 
     }
     
     if (action === 'delete') {
-      await Detection.deleteOne({ _id: detection._id });
+      await removeDetectionsAndImages(Detection, { _id: detection._id });
       return res.json({ message: 'Detection deleted successfully' });
     }
 
     // Update classification status
     const statusMap = {
-      'confirm_pigeon': 'confirmed_pigeon',
-      'no_pigeon': 'no_pigeon',
-      'unclassified': null
+      confirm_pigeon: 'confirmed_pigeon',
+      confirm_chip: 'confirmed_chip',
+      confirm: 'confirmed',
+      no_pigeon: 'no_pigeon',
+      no_chip: 'no_chip',
+      reject: 'rejected',
+      unclassified: null
     };
-    
-    if (action === 'unclassified') {
+
+    attachLiveBirdLayer(detection);
+    attachYoloChipBirdLayer(detection);
+
+    if (action === 'confirm_chip') {
+      const main = (detection.birds || []).find((bird) => bird.role === 'main');
+      if (main) setBirdClass(detection, { birdId: main.bird_id, className: 'cat' });
+    } else if (action === 'confirm_pigeon') {
+      const main = (detection.birds || []).find((bird) => bird.role === 'main');
+      if (main && isCatClass(main.class || detection.target_bird?.class)) {
+        setBirdClass(detection, { birdId: main.bird_id, className: 'bird' });
+      }
+    }
+
+    if (action === 'unclassified' || action === 'unconfirmed') {
       applyMainReview(detection, { status: null });
-    } else {
+    } else if (Object.prototype.hasOwnProperty.call(statusMap, action)) {
       applyMainReview(detection, {
-        status: statusMap[action] || null,
+        status: statusMap[action],
         source: 'tinder',
         at: new Date()
       });
+    } else {
+      return res.status(400).json({ error: 'Unbekannte Aktion' });
     }
     await detection.save();
 
     await enrichDetectionForResponse(detection, detection.device);
     res.json({
       message: 'Detection classified successfully',
-      detection
+      detection: presentDetection(detection)
     });
   } catch (error) {
     logger.error('Classify detection error:', error);
@@ -1053,17 +1165,20 @@ router.patch('/detections/:id/classify', authenticateToken, async (req, res) => 
 /**
  * Review one bird on a detection (main or side).
  * Side "no_pigeon" is stored on birds[].review — the bird stays in birds[].
- * Body: { birdId, status: 'confirmed_pigeon' | 'no_pigeon' | null }
+ * Body: { birdId, status: 'confirmed_pigeon' | 'confirmed_chip' | 'no_pigeon' | null, tooFar?: boolean }
  */
 router.patch('/detections/:id/bird-review', authenticateToken, async (req, res) => {
   try {
     const birdId = typeof req.body?.birdId === 'string' ? req.body.birdId.trim() : '';
     const rawStatus = req.body?.status;
-    const status = rawStatus === 'confirmed_pigeon'
-      || rawStatus === 'no_pigeon'
-      || rawStatus === 'too_far'
-      ? rawStatus
-      : null;
+    const tooFar = rawStatus === 'too_far' || req.body?.tooFar === true;
+    let statusForReview = rawStatus;
+    if (rawStatus === 'too_far') {
+      statusForReview = 'confirmed_pigeon';
+    }
+    if (statusForReview === 'confirmed' && tooFar) {
+      statusForReview = 'confirmed_pigeon';
+    }
 
     if (!birdId) {
       return res.status(400).json({ error: 'birdId required' });
@@ -1079,6 +1194,14 @@ router.patch('/detections/:id/bird-review', authenticateToken, async (req, res) 
       return res.status(403).json({ error: 'Access denied' });
     }
 
+    attachYoloChipBirdLayer(detection);
+
+    if (statusForReview === 'confirmed_chip') {
+      setBirdClass(detection, { birdId, className: 'cat' });
+    } else if (statusForReview === 'confirmed_pigeon') {
+      setBirdClass(detection, { birdId, className: 'bird' });
+    }
+
     attachLiveBirdLayer(detection);
     const bird = (detection.birds || []).find((b) => b && b.bird_id === birdId);
     if (!bird) {
@@ -1087,27 +1210,57 @@ router.patch('/detections/:id/bird-review', authenticateToken, async (req, res) 
 
     if (bird.role === 'main') {
       applyMainReview(detection, {
-        status,
+        status: statusForReview,
+        tooFar,
         source: 'detections-ui',
-        at: status ? new Date() : null
+        at: statusForReview ? new Date() : null
       });
     } else {
       const updated = applySideReview(detection, {
         birdId,
-        status,
+        status: statusForReview,
+        tooFar,
         source: 'detections-ui',
-        at: status ? new Date() : null
+        at: statusForReview ? new Date() : null
       });
       if (!updated) {
         return res.status(404).json({ error: 'Side bird not found' });
       }
     }
 
+    syncSubjectKind(detection);
+
     await detection.save();
     await enrichDetectionForResponse(detection, detection.device);
-    res.json({ detection });
+    res.json({ detection: presentDetection(detection) });
   } catch (error) {
     logger.error('Bird review error:', error);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.patch('/detections/:id/bird-class', authenticateToken, async (req, res) => {
+  try {
+    const birdId = typeof req.body?.birdId === 'string' ? req.body.birdId.trim() : '';
+    const className = req.body?.class;
+    if (!birdId) return res.status(400).json({ error: 'birdId required' });
+    if (className !== 'bird' && className !== 'cat') {
+      return res.status(400).json({ error: 'class muss bird oder cat sein' });
+    }
+
+    const detection = await Detection.findById(req.params.id).populate('device', 'owner camera');
+    if (!detection) return res.status(404).json({ error: 'Detection not found' });
+    if (!detection.device || detection.device.owner.toString() !== req.user.userId) {
+      return res.status(403).json({ error: 'Access denied' });
+    }
+
+    const bird = setBirdClass(detection, { birdId, className });
+    if (!bird) return res.status(404).json({ error: 'Bird not found on detection' });
+    await detection.save();
+    await enrichDetectionForResponse(detection, detection.device);
+    res.json({ detection: presentDetection(detection) });
+  } catch (error) {
+    logger.error('Bird class error:', error);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -1194,7 +1347,7 @@ router.get('/detections/:id/slave-compare', authenticateToken, async (req, res) 
     }
 
     const imgs = pickDetectionImages(detection);
-    const slaves = collectSlaveEntries(detection);
+    const slaves = collectSlaveEntries(hydrateDetectionImages(detection.toObject()));
     const preferredHash = typeof req.query.hash === 'string' ? req.query.hash : null;
     const slave = preferredHash
       ? (slaves.find((s) => s.hash === preferredHash) || slaves[0] || null)
@@ -1215,7 +1368,7 @@ router.get('/detections/:id/slave-compare', authenticateToken, async (req, res) 
       },
       slave: slave
         ? {
-            url: slave.url,
+            url: toDataUrl(slave.url),
             hash: slave.hash,
             kind: slave.kind,
             cameraName: slave.cameraName,
@@ -1310,12 +1463,14 @@ router.post('/slave-photos/delete', authenticateToken, async (req, res) => {
       if (!deviceIds.has(String(detection.device))) continue;
 
       let removedHere = 0;
+      const removedUrls = [];
       const filterPhoto = (p) => {
         if (!isSlavePhoto(p)) return true;
         if (hash) {
           const h = hashImageUrl(p.image?.url);
           if (h !== hash) return true;
         }
+        if (p.image?.url) removedUrls.push(p.image.url);
         removedHere += 1;
         return false;
       };
@@ -1329,6 +1484,7 @@ router.post('/slave-photos/delete', authenticateToken, async (req, res) => {
 
       if (removedHere > 0) {
         await detection.save();
+        removedUrls.forEach((url) => deleteStoredRef(url));
         detectionsUpdated += 1;
         photosRemoved += removedHere;
       }

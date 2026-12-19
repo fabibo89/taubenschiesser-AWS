@@ -449,6 +449,20 @@ async def detect_objects_rekognition(file: UploadFile):
         print(f"Error in detect_objects_rekognition: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+def yolo_candidate_kind(class_name):
+    """COCO bird → potential pigeon, COCO cat → potential chip. Other classes are dropped."""
+    name = str(class_name or '').lower()
+    if name in ('cat', 'cats', 'katze'):
+        return ('cat', 'chip')
+    bird_keywords = (
+        'bird', 'birds', 'vogel', 'vögel', 'pigeon', 'dove', 'sparrow',
+        'crow', 'raven', 'eagle', 'hawk', 'taube'
+    )
+    if any(keyword in name for keyword in bird_keywords):
+        return ('bird', 'pigeon')
+    return None
+
+
 @app.post("/detect_birds_only")
 async def detect_birds_only(file: UploadFile = File(...)):
     """Detect only birds in uploaded image using configured service"""
@@ -479,12 +493,14 @@ async def detect_birds_only_yolov8(file: UploadFile):
         for box, score, class_id in zip(boxes, scores, class_ids):
             class_name = utils.class_names[class_id] if class_id < len(utils.class_names) else f"class_{class_id}"
             
-            # Only process birds
-            if class_name.lower() in ['bird', 'birds', 'vogel', 'vögel']:
+            kind = yolo_candidate_kind(class_name)
+            if kind:
+                label, proposal = kind
                 x1, y1, x2, y2 = box.astype(int)
                 
                 detection = {
-                    "class": class_name,
+                    "class": label,
+                    "proposal": proposal,
                     "confidence": float(score),
                     "position": {
                         "center_x": float((x1 + x2) / 2),
@@ -564,11 +580,9 @@ async def detect_birds_optimized(file: UploadFile = File(...)):
         for box, score, class_id in zip(boxes, scores, class_ids):
             class_name = utils.class_names[class_id] if class_id < len(utils.class_names) else f"class_{class_id}"
             
-            # Enhanced bird detection - check for various bird-related terms
-            bird_keywords = ['bird', 'birds', 'vogel', 'vögel', 'pigeon', 'dove', 'sparrow', 'crow', 'raven', 'eagle', 'hawk']
-            is_bird = any(keyword in class_name.lower() for keyword in bird_keywords)
-            
-            if is_bird and score > YOLO_CONFIDENCE_THRESHOLD:
+            kind = yolo_candidate_kind(class_name)
+            if kind and score > YOLO_CONFIDENCE_THRESHOLD:
+                label, proposal = kind
                 x1, y1, x2, y2 = box.astype(int)
                 
                 # Calculate center and dimensions
@@ -578,7 +592,8 @@ async def detect_birds_optimized(file: UploadFile = File(...)):
                 height = y2 - y1
                 
                 detection = {
-                    "class": class_name,
+                    "class": label,
+                    "proposal": proposal,
                     "confidence": float(score),
                     "position": {
                         "center_x": float(center_x),

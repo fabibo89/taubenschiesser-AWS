@@ -59,7 +59,7 @@ function modalityCircleSx(enabled, armed, color) {
     return { bgcolor: 'action.hover', color: 'text.disabled' };
   }
   if (!armed) {
-    return { bgcolor: 'warning.light', color: 'warning.dark' };
+    return { bgcolor: '#fdd835', color: '#212121' };
   }
   return { bgcolor: color, color: '#fff' };
 }
@@ -831,11 +831,13 @@ const DetectionChart = React.memo(({ device, detectionStats }) => {
     },
     fill: { opacity: 1 },
     legend: { position: 'bottom', horizontalAlign: 'center' },
-    colors: ['#9e9e9e', '#4caf50', '#f44336'],
+    colors: ['#9e9e9e', '#4caf50', '#0277bd', '#f44336', '#ff9800'],
     tooltip: {
       shared: true,
       intersect: false,
       y: [
+        { formatter: (val) => (val != null ? val + ' Erkennungen' : '') },
+        { formatter: (val) => (val != null ? val + ' Erkennungen' : '') },
         { formatter: (val) => (val != null ? val + ' Erkennungen' : '') },
         { formatter: (val) => (val != null ? val + ' Erkennungen' : '') },
         { formatter: (val) => (val != null ? val + ' Erkennungen' : '') }
@@ -844,9 +846,11 @@ const DetectionChart = React.memo(({ device, detectionStats }) => {
   };
 
   const series = [
-    { name: 'Unkategorisiert', data: data.map(item => [new Date(item.date).getTime(), item.unclassified || 0]) },
+    { name: 'Offen', data: data.map(item => [new Date(item.date).getTime(), item.unclassified || 0]) },
     { name: 'Taube', data: data.map(item => [new Date(item.date).getTime(), item.confirmed_pigeon || 0]) },
-    { name: 'Keine Taube', data: data.map(item => [new Date(item.date).getTime(), item.no_pigeon || 0]) }
+    { name: 'Chip', data: data.map(item => [new Date(item.date).getTime(), item.confirmed_chip || 0]) },
+    { name: 'Keine Taube', data: data.map(item => [new Date(item.date).getTime(), item.no_pigeon || 0]) },
+    { name: 'Kein Chip', data: data.map(item => [new Date(item.date).getTime(), item.no_chip || 0]) }
   ];
 
   return <Chart options={chartOptions} series={series} type="bar" height={300} />;
@@ -1559,9 +1563,11 @@ const Dashboard = () => {
     
     // Calculate totals
     const unclassified = todayData.unclassified || 0;
-    const total = unclassified + 
-                  (todayData.confirmed_pigeon || 0) + 
-                  (todayData.no_pigeon || 0);
+    const total = unclassified +
+                  (todayData.confirmed_pigeon || 0) +
+                  (todayData.confirmed_chip || 0) +
+                  (todayData.no_pigeon || 0) +
+                  (todayData.no_chip || 0);
     
     return { total, unclassified };
   };

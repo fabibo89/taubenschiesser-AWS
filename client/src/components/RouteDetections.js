@@ -55,7 +55,9 @@ const TIME_RANGES = [
 
 const PIGEON_FILTER = [
   { value: 'confirmed_pigeon', label: 'Taube' },
-  { value: 'no_pigeon', label: 'Keine Taube' }
+  { value: 'confirmed_chip', label: 'Chip' },
+  { value: 'no_pigeon', label: 'Keine Taube' },
+  { value: 'no_chip', label: 'Kein Chip' }
 ];
 
 /** Zielvogel vs. Nebentaube — nicht Rot (das wäre „keine Taube“). */
@@ -1116,7 +1118,7 @@ export default function RouteDetections() {
             } else if (action === 'no_pigeon') {
               setAllDetections((prev) => prev.map((d) => (
                 idSet.has(String(d._id))
-                  ? { ...d, classification_status: 'no_pigeon' }
+                  ? { ...d, classification_status: 'rejected' }
                   : d
               )));
             }

@@ -22,7 +22,10 @@ import {
   CircularProgress,
   Accordion,
   AccordionSummary,
-  AccordionDetails
+  AccordionDetails,
+  ToggleButton,
+  ToggleButtonGroup,
+  Pagination
 } from '@mui/material';
 import {
   Search as SearchIcon,
@@ -36,6 +39,7 @@ import {
   ExpandMore as ExpandMoreIcon
 } from '@mui/icons-material';
 import { DataGrid } from '@mui/x-data-grid';
+import { docClassOf, isCatClass, normalizeReviewStatus, reviewLabel } from '../utils/reviewStatus';
 import axios from 'axios';
 import { toast } from 'react-toastify';
 import DetectionDetailDialog, {
@@ -44,12 +48,117 @@ import DetectionDetailDialog, {
   fovCalibrationChipProps
 } from './DetectionDetailDialog';
 
+const YOLO_CHIP_RUN = 'yolo26m-cloud';
+
+/** List column: live detections + Master YOLO chip candidates (same review lane). */
+function listObjectChips(row) {
+  const chipBirds = (row.birds || []).filter(
+    (bird) => bird && bird.origin_run_id === YOLO_CHIP_RUN && isCatClass(bird.class)
+  );
+  if (chipBirds.length) {
+    return chipBirds.map((bird, index) => {
+      const conf = Number(bird.confidence);
+      const pct = Number.isFinite(conf) ? (conf <= 1 ? conf * 100 : conf) : null;
+      return {
+        key: `yolo-cat-${bird.bird_id || index}`,
+        label: pct != null ? `cat YOLO ${pct.toFixed(1)}%` : 'cat YOLO',
+        color: 'info'
+      };
+    });
+  }
+  return (row.detections || []).map((det, index) => {
+    const conf = Number(det.confidence);
+    const pct = Number.isFinite(conf) ? (conf <= 1 ? conf * 100 : conf) : null;
+    return {
+      key: `live-${index}`,
+      label: pct != null ? `${det.class || 'bird'} (${pct.toFixed(1)}%)` : `${det.class || 'bird'}`,
+      color: 'primary'
+    };
+  });
+}
+
 function formatDeltaSeconds(sec) {
   const n = Math.max(0, Math.round(Number(sec) || 0));
   if (n < 60) return `${n} Sek`;
   const m = Math.floor(n / 60);
   const s = n % 60;
   return s ? `${m} Min ${s} Sek` : `${m} Min`;
+}
+
+function loadedImageUrl(entry) {
+  if (entry == null || entry === 'loading') return entry;
+  if (typeof entry === 'string') return entry;
+  return entry.url || null;
+}
+
+function bboxFromTarget(target) {
+  if (!target) return null;
+  if (target.bbox && target.bbox.width > 0 && target.bbox.height > 0) {
+    return {
+      x: Number(target.bbox.x) || 0,
+      y: Number(target.bbox.y) || 0,
+      width: Number(target.bbox.width),
+      height: Number(target.bbox.height)
+    };
+  }
+  const pos = target.position;
+  if (!pos || !(pos.width > 0) || !(pos.height > 0)) return null;
+  return {
+    x: (Number(pos.center_x) || 0) - Number(pos.width) / 2,
+    y: (Number(pos.center_y) || 0) - Number(pos.height) / 2,
+    width: Number(pos.width),
+    height: Number(pos.height)
+  };
+}
+
+function mainDetectionBox(detection) {
+  const main = (detection?.birds || []).find((bird) => bird?.role === 'main');
+  return bboxFromTarget(main)
+    || bboxFromTarget(detection?.target_bird)
+    || bboxFromTarget((detection?.detections || []).find((det) => det?.is_target_bird))
+    || bboxFromTarget((detection?.detections || [])[0]);
+}
+
+/** Square crop around the main box, in the pixels of the image that is shown. */
+function mainDetectionCrop(detection, { zoomed, naturalWidth, naturalHeight }) {
+  const box = mainDetectionBox(detection);
+  if (!box) return null;
+  const info = detection?.image_info || {};
+  const zoomW = Number(info.zoomed_size?.width) || 0;
+  const zoomH = Number(info.zoomed_size?.height) || 0;
+  const origW = Number(info.original_size?.width) || 0;
+  const origH = Number(info.original_size?.height) || 0;
+  let imgW = naturalWidth || (zoomed ? zoomW : origW) || zoomW || origW;
+  let imgH = naturalHeight || (zoomed ? zoomH : origH) || zoomH || origH;
+  if (!imgW || !imgH) return null;
+
+  let x = box.x;
+  let y = box.y;
+  let w = box.width;
+  let h = box.height;
+  if (w <= 1.5 && h <= 1.5 && x <= 1.5 && y <= 1.5) {
+    const baseW = zoomed ? (zoomW || imgW) : (origW || imgW);
+    const baseH = zoomed ? (zoomH || imgH) : (origH || imgH);
+    x *= baseW;
+    y *= baseH;
+    w *= baseW;
+    h *= baseH;
+  }
+  if (!zoomed && zoomW > 0 && zoomH > 0 && origW > 0 && origH > 0) {
+    x += (origW - zoomW) / 2;
+    y += (origH - zoomH) / 2;
+  }
+
+  const pad = Math.max(w, h) * 0.35;
+  let side = Math.max(w, h) + pad * 2;
+  side = Math.min(side, imgW, imgH);
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  let left = cx - side / 2;
+  let top = cy - side / 2;
+  left = Math.max(0, Math.min(left, imgW - side));
+  top = Math.max(0, Math.min(top, imgH - side));
+  return { left, top, side, imgW, imgH };
 }
 
 function DuplicateThumb({ detectionId, birdBoxes, imageInfo, imageUrl, onLoadRequest, onOpen, caption, subcaption, borderColor }) {
@@ -105,11 +214,11 @@ function DuplicateThumb({ detectionId, birdBoxes, imageInfo, imageUrl, onLoadReq
           cursor: onOpen ? 'pointer' : 'default'
         }}
       >
-        {typeof imageUrl === 'string' && imageUrl ? (
+        {typeof loadedImageUrl(imageUrl) === 'string' && loadedImageUrl(imageUrl) ? (
           <>
             <Box
               component="img"
-              src={imageUrl}
+              src={loadedImageUrl(imageUrl)}
               alt=""
               sx={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
             />
@@ -149,6 +258,7 @@ function DuplicateThumb({ detectionId, birdBoxes, imageInfo, imageUrl, onLoadReq
 
 // Renders thumbnail for a detection row; triggers load via onLoadRequest when imageUrl not yet loaded
 function ThumbnailCell({ detectionId, imageUrl, onLoadRequest, onOpenDialog }) {
+  const url = loadedImageUrl(imageUrl);
   useEffect(() => {
     if (detectionId && imageUrl === undefined) onLoadRequest(detectionId);
   }, [detectionId, imageUrl, onLoadRequest]);
@@ -156,14 +266,14 @@ function ThumbnailCell({ detectionId, imageUrl, onLoadRequest, onOpenDialog }) {
   if (imageUrl === 'loading' || imageUrl === undefined) {
     return <Typography variant="caption" color="text.secondary">Lädt…</Typography>;
   }
-  if (imageUrl === null || imageUrl === '') {
+  if (url === null || url === '') {
     return <Typography variant="caption" color="text.secondary">Kein Bild</Typography>;
   }
-  if (typeof imageUrl === 'string') {
+  if (typeof url === 'string') {
     return (
       <Box
         component="img"
-        src={imageUrl}
+        src={url}
         alt="Detection Thumbnail"
         sx={{
           width: 80,
@@ -181,11 +291,82 @@ function ThumbnailCell({ detectionId, imageUrl, onLoadRequest, onOpenDialog }) {
   return <Typography variant="caption" color="text.secondary">Kein Bild</Typography>;
 }
 
+function TileImage({ detection, detectionId, imageEntry, onLoadRequest, onOpen }) {
+  const [natural, setNatural] = useState({ width: 0, height: 0 });
+  const url = loadedImageUrl(imageEntry);
+  const zoomed = Boolean(imageEntry && typeof imageEntry === 'object' && imageEntry.zoomed);
+
+  useEffect(() => {
+    if (detectionId && imageEntry === undefined) onLoadRequest(detectionId);
+  }, [detectionId, imageEntry, onLoadRequest]);
+
+  useEffect(() => {
+    setNatural({ width: 0, height: 0 });
+  }, [url]);
+
+  const crop = typeof url === 'string' && url
+    ? mainDetectionCrop(detection, {
+      zoomed,
+      naturalWidth: natural.width,
+      naturalHeight: natural.height
+    })
+    : null;
+
+  return (
+    <Box
+      onClick={onOpen}
+      sx={{
+        position: 'relative',
+        aspectRatio: '1 / 1',
+        bgcolor: '#111',
+        borderRadius: 1,
+        overflow: 'hidden',
+        cursor: 'pointer',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center'
+      }}
+    >
+      {typeof url === 'string' && url ? (
+        <Box
+          component="img"
+          src={url}
+          alt="Main-Erkennung"
+          onLoad={(event) => {
+            const width = event.currentTarget.naturalWidth;
+            const height = event.currentTarget.naturalHeight;
+            if (width && height) setNatural({ width, height });
+          }}
+          sx={crop ? {
+            position: 'absolute',
+            left: `${(-crop.left / crop.side) * 100}%`,
+            top: `${(-crop.top / crop.side) * 100}%`,
+            width: `${(crop.imgW / crop.side) * 100}%`,
+            height: `${(crop.imgH / crop.side) * 100}%`,
+            maxWidth: 'none',
+            display: 'block'
+          } : {
+            width: '100%',
+            height: '100%',
+            objectFit: 'contain',
+            display: 'block'
+          }}
+        />
+      ) : (
+        <Typography variant="caption" sx={{ color: 'grey.400' }}>
+          {imageEntry === null || url === '' ? 'Kein Bild' : 'Lädt…'}
+        </Typography>
+      )}
+    </Box>
+  );
+}
+
 const Detections = () => {
   const [detections, setDetections] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState({
     deviceId: '',
+    detectionId: '',
     dateFrom: '',
     dateTo: '',
     classificationStatus: '',
@@ -201,6 +382,7 @@ const Detections = () => {
     total: 0
   });
   const [detailDetectionId, setDetailDetectionId] = useState(null);
+  const [viewMode, setViewMode] = useState('table');
   // Thumbnails loaded per row (id -> url string, or 'loading', or null for no image)
   const [imageByDetectionId, setImageByDetectionId] = useState({});
   const imageByDetectionIdRef = useRef({});
@@ -237,8 +419,12 @@ const Detections = () => {
         axios
           .get(`/api/cv/detections/${nextId}/image`)
           .then((response) => {
-            const url = response.data.zoomed_image?.url || response.data.image?.url || null;
-            setImageByDetectionId((prev) => ({ ...prev, [nextId]: url }));
+            const zoomedUrl = response.data.zoomed_image?.url || null;
+            const url = zoomedUrl || response.data.image?.url || null;
+            setImageByDetectionId((prev) => ({
+              ...prev,
+              [nextId]: url ? { url, zoomed: Boolean(zoomedUrl) } : null
+            }));
           })
           .catch(() => {
             setImageByDetectionId((prev) => ({ ...prev, [nextId]: null }));
@@ -290,6 +476,8 @@ const Detections = () => {
 
       const deviceId = (filters.deviceId || '').trim();
       if (deviceId) params.append('deviceId', deviceId);
+      const detectionId = (filters.detectionId || '').trim();
+      if (detectionId) params.append('detectionId', detectionId);
       if (filters.dateFrom) params.append('dateFrom', filters.dateFrom);
       if (filters.dateTo) params.append('dateTo', filters.dateTo);
       if (filters.classificationStatus) params.append('classificationStatus', filters.classificationStatus);
@@ -474,10 +662,12 @@ const Detections = () => {
         await axios.patch(`/api/cv/detections/${detectionToClassify._id}/classify`, {
           action: action
         });
-        if (action === 'confirm_pigeon') {
-          toast.success('Als Taube klassifiziert');
+        if (action === 'confirm' || action === 'confirm_pigeon' || action === 'confirm_chip') {
+          toast.success('Bestätigt');
+        } else if (action === 'unclassified') {
+          toast.info('Zuordnung zurückgesetzt');
         } else {
-          toast.warning('Als "Keine Taube" klassifiziert');
+          toast.warning('Abgelehnt');
         }
       }
       
@@ -542,12 +732,12 @@ const Detections = () => {
       width: 200,
       renderCell: (params) => (
         <Box>
-          {params.value?.map((detection, index) => (
+          {listObjectChips(params.row).map((entry) => (
             <Chip
-              key={index}
-              label={`${detection.class} (${(detection.confidence * 100).toFixed(1)}%)`}
+              key={entry.key}
+              label={entry.label}
               size="small"
-              color="primary"
+              color={entry.color}
               variant="outlined"
               sx={{ mr: 0.5, mb: 0.5 }}
             />
@@ -700,31 +890,34 @@ const Detections = () => {
           handleOpenClassificationDialog(params.row);
         };
         
-        if (!status || status === 'unclassified') {
+        const normalized = normalizeReviewStatus(status);
+        const chipClass = isCatClass(docClassOf(params.row));
+        if (!normalized) {
           return (
             <Chip 
-              label="Unkategorisiert" 
+              label={chipClass ? 'Chip offen' : 'Taube offen'} 
               size="small" 
               variant="outlined" 
               onClick={handleClick}
               sx={{ cursor: 'pointer' }}
             />
           );
-        } else if (status === 'confirmed_pigeon') {
+        } else if (normalized === 'confirmed') {
+          const tooFar = params.row?.tooFar === true && !chipClass;
           return (
             <Chip 
-              label="Taube" 
+              label={reviewLabel(status, docClassOf(params.row), tooFar)} 
               size="small" 
-              color="success" 
-              icon={<FavoriteIcon />}
+              color={tooFar ? 'secondary' : chipClass ? 'info' : 'success'} 
+              icon={tooFar || chipClass ? undefined : <FavoriteIcon />}
               onClick={handleClick}
               sx={{ cursor: 'pointer' }}
             />
           );
-        } else if (status === 'no_pigeon') {
+        } else if (normalized === 'rejected') {
           return (
             <Chip 
-              label="Keine Taube" 
+              label={chipClass ? 'Kein Chip' : 'Keine Taube'} 
               size="small" 
               color="error" 
               icon={<CancelIcon />}
@@ -811,6 +1004,22 @@ const Detections = () => {
             <Grid item xs={12} sm={6} md={3}>
               <TextField
                 fullWidth
+                label="Erkennungs-ID"
+                placeholder="24 Zeichen oder Prefix, z. B. 6aeb2f16…"
+                value={filters.detectionId}
+                onChange={(e) => handleFilterChange('detectionId', e.target.value.trim())}
+                InputProps={{
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <SearchIcon />
+                    </InputAdornment>
+                  )
+                }}
+              />
+            </Grid>
+            <Grid item xs={12} sm={6} md={3}>
+              <TextField
+                fullWidth
                 label="Von Datum"
                 type="date"
                 value={filters.dateFrom}
@@ -838,10 +1047,14 @@ const Detections = () => {
                 Filter anwenden
               </Button>
             </Grid>
-            {(filters.dateFrom || filters.dateTo) && (
+            {(filters.dateFrom || filters.dateTo || filters.detectionId) && (
               <Grid item xs={12}>
                 <Typography variant="body2" color="text.secondary">
-                  Zeitraum: {filters.dateFrom || '…'} → {filters.dateTo || '…'}
+                  {filters.detectionId ? `Erkennungs-ID: ${filters.detectionId}` : null}
+                  {filters.detectionId && (filters.dateFrom || filters.dateTo) ? ' · ' : null}
+                  {(filters.dateFrom || filters.dateTo)
+                    ? `Zeitraum: ${filters.dateFrom || '…'} → ${filters.dateTo || '…'}`
+                    : null}
                   {pagination.total != null ? ` · ${pagination.total.toLocaleString('de-DE')} Treffer` : ''}
                 </Typography>
               </Grid>
@@ -872,7 +1085,7 @@ const Detections = () => {
                   onClick={() => handleFilterChange('classificationStatus', 'unclassified')}
                   size="small"
                 >
-                  Unkategorisiert
+                  Offen
                 </Button>
                 <Button
                   variant={filters.classificationStatus === 'confirmed_pigeon' ? 'contained' : 'outlined'}
@@ -884,6 +1097,14 @@ const Detections = () => {
                   Taube
                 </Button>
                 <Button
+                  variant={filters.classificationStatus === 'confirmed_chip' ? 'contained' : 'outlined'}
+                  onClick={() => handleFilterChange('classificationStatus', 'confirmed_chip')}
+                  size="small"
+                  color="info"
+                >
+                  Chip
+                </Button>
+                <Button
                   variant={filters.classificationStatus === 'no_pigeon' ? 'contained' : 'outlined'}
                   onClick={() => handleFilterChange('classificationStatus', 'no_pigeon')}
                   size="small"
@@ -892,42 +1113,114 @@ const Detections = () => {
                 >
                   Keine Taube
                 </Button>
+                <Button
+                  variant={filters.classificationStatus === 'no_chip' ? 'contained' : 'outlined'}
+                  onClick={() => handleFilterChange('classificationStatus', 'no_chip')}
+                  size="small"
+                  color="error"
+                >
+                  Kein Chip
+                </Button>
               </Box>
             </Grid>
           </Grid>
         </CardContent>
       </Card>
 
-      {/* Detections Table */}
       <Card>
         <CardContent>
-          <DataGrid
-            rows={detections}
-            columns={columns}
-            loading={loading}
-            getRowId={(row) => row._id}
-            rowHeight={96}
-            pageSizeOptions={[10, 20, 50]}
-            paginationModel={{
-              page: pagination.page,
-              pageSize: pagination.pageSize
-            }}
-            onPaginationModelChange={(model) => {
-              setPagination(prev => ({
-                ...prev,
-                page: model.page,
-                pageSize: model.pageSize
-              }));
-            }}
-            rowCount={pagination.total}
-            paginationMode="server"
-            disableRowSelectionOnClick
-            initialState={{
-              pagination: {
-                paginationModel: { pageSize: 20 }
-              }
-            }}
-          />
+          <Box display="flex" justifyContent="flex-end" mb={viewMode === 'tiles' ? 2 : 1}>
+            <ToggleButtonGroup
+              exclusive
+              size="small"
+              value={viewMode}
+              onChange={(_event, next) => {
+                if (next) setViewMode(next);
+              }}
+            >
+              <ToggleButton value="table">Tabelle</ToggleButton>
+              <ToggleButton value="tiles">Kacheln</ToggleButton>
+            </ToggleButtonGroup>
+          </Box>
+          {viewMode === 'table' ? (
+            <DataGrid
+              rows={detections}
+              columns={columns}
+              loading={loading}
+              getRowId={(row) => row._id}
+              rowHeight={96}
+              pageSizeOptions={[10, 20, 50]}
+              paginationModel={{
+                page: pagination.page,
+                pageSize: pagination.pageSize
+              }}
+              onPaginationModelChange={(model) => {
+                setPagination(prev => ({
+                  ...prev,
+                  page: model.page,
+                  pageSize: model.pageSize
+                }));
+              }}
+              rowCount={pagination.total}
+              paginationMode="server"
+              disableRowSelectionOnClick
+              initialState={{
+                pagination: {
+                  paginationModel: { pageSize: 20 }
+                }
+              }}
+            />
+          ) : (
+            <Box>
+              {loading && <LinearProgress sx={{ mb: 2 }} />}
+              <Box
+                sx={{
+                  display: 'grid',
+                  gridTemplateColumns: {
+                    xs: 'repeat(2, minmax(0, 1fr))',
+                    sm: 'repeat(3, minmax(0, 1fr))',
+                    md: 'repeat(4, minmax(0, 1fr))',
+                    lg: 'repeat(5, minmax(0, 1fr))'
+                  },
+                  gap: 1.5
+                }}
+              >
+                {detections.map((detection) => {
+                  const idKey = detection._id == null
+                    ? ''
+                    : (typeof detection._id === 'string' ? detection._id : String(detection._id));
+                  return (
+                    <TileImage
+                      key={idKey}
+                      detection={detection}
+                      detectionId={idKey}
+                      imageEntry={imageByDetectionId[idKey]}
+                      onLoadRequest={loadImageForDetection}
+                      onOpen={() => handleOpenImageDialog(detection)}
+                    />
+                  );
+                })}
+              </Box>
+              {!loading && detections.length === 0 && (
+                <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: 'center' }}>
+                  Keine Erkennungen
+                </Typography>
+              )}
+              <Box display="flex" justifyContent="center" alignItems="center" gap={2} mt={2} flexWrap="wrap">
+                <Pagination
+                  color="primary"
+                  page={pagination.page + 1}
+                  count={Math.max(1, Math.ceil((pagination.total || 0) / pagination.pageSize))}
+                  onChange={(_event, page) => {
+                    setPagination((prev) => ({ ...prev, page: page - 1 }));
+                  }}
+                />
+                <Typography variant="caption" color="text.secondary">
+                  {pagination.total.toLocaleString('de-DE')} Erkennungen
+                </Typography>
+              </Box>
+            </Box>
+          )}
         </CardContent>
       </Card>
 
@@ -1082,42 +1375,76 @@ const Detections = () => {
                 Aktuelle Zuordnung:
               </Typography>
               <Box mb={3}>
-                {!detectionToClassify.classification_status || detectionToClassify.classification_status === 'unclassified' ? (
-                  <Chip label="Unkategorisiert" variant="outlined" />
-                ) : detectionToClassify.classification_status === 'confirmed_pigeon' ? (
-                  <Chip label="Taube" color="success" icon={<FavoriteIcon />} />
-                ) : (
-                  <Chip label="Keine Taube" color="error" icon={<CancelIcon />} />
-                )}
+                <Chip
+                  label={reviewLabel(
+                    detectionToClassify.classification_status,
+                    docClassOf(detectionToClassify),
+                    detectionToClassify.tooFar
+                  )}
+                  color={
+                    normalizeReviewStatus(detectionToClassify.classification_status) === 'confirmed'
+                      ? (isCatClass(docClassOf(detectionToClassify)) ? 'info' : 'success')
+                      : normalizeReviewStatus(detectionToClassify.classification_status) === 'rejected'
+                        ? 'error'
+                        : 'default'
+                  }
+                  variant={normalizeReviewStatus(detectionToClassify.classification_status) ? 'filled' : 'outlined'}
+                />
               </Box>
               <Typography variant="body2" color="text.secondary" gutterBottom>
                 Neue Zuordnung wählen:
               </Typography>
               <Box display="flex" flexDirection="column" gap={2} mt={2}>
                 <Button
-                  variant={detectionToClassify.classification_status === 'confirmed_pigeon' ? 'contained' : 'outlined'}
-                  color="success"
+                  variant={normalizeReviewStatus(detectionToClassify.classification_status) === 'confirmed' ? 'contained' : 'outlined'}
+                  color={isCatClass(docClassOf(detectionToClassify)) ? 'info' : 'success'}
                   startIcon={<FavoriteIcon />}
-                  onClick={() => handleClassifyDetection('confirm_pigeon')}
+                  onClick={() => handleClassifyDetection('confirm')}
                   fullWidth
                 >
-                  Taube
+                  {isCatClass(docClassOf(detectionToClassify)) ? 'Chip' : 'Taube'}
                 </Button>
                 <Button
-                  variant={detectionToClassify.classification_status === 'no_pigeon' ? 'contained' : 'outlined'}
+                  variant={normalizeReviewStatus(detectionToClassify.classification_status) === 'rejected' ? 'contained' : 'outlined'}
                   color="error"
                   startIcon={<CancelIcon />}
-                  onClick={() => handleClassifyDetection('no_pigeon')}
+                  onClick={() => handleClassifyDetection('reject')}
                   fullWidth
                 >
-                  Keine Taube
+                  {isCatClass(docClassOf(detectionToClassify)) ? 'Kein Chip' : 'Keine Taube'}
                 </Button>
                 <Button
-                  variant={!detectionToClassify.classification_status || detectionToClassify.classification_status === 'unclassified' ? 'contained' : 'outlined'}
+                  variant="outlined"
+                  onClick={async () => {
+                    const birdId = detectionToClassify.birds?.find((b) => b.role === 'main')?.bird_id
+                      || detectionToClassify.target_bird?.bird_id;
+                    if (!birdId) {
+                      toast.error('Kein Vogel zum Umschalten');
+                      return;
+                    }
+                    const nextClass = isCatClass(docClassOf(detectionToClassify)) ? 'bird' : 'cat';
+                    try {
+                      await axios.patch(`/api/cv/detections/${detectionToClassify._id}/bird-class`, {
+                        birdId,
+                        class: nextClass
+                      });
+                      toast.info(nextClass === 'cat' ? 'Als Chip markiert, Review offen' : 'Als Taube markiert, Review offen');
+                      await fetchDetections();
+                      handleCloseClassificationDialog();
+                    } catch (err) {
+                      toast.error(err.response?.data?.error || 'Klasse konnte nicht geändert werden');
+                    }
+                  }}
+                  fullWidth
+                >
+                  {isCatClass(docClassOf(detectionToClassify)) ? 'Ist eine Taube' : 'Ist ein Chip'}
+                </Button>
+                <Button
+                  variant={!normalizeReviewStatus(detectionToClassify.classification_status) ? 'contained' : 'outlined'}
                   onClick={() => handleClassifyDetection('unclassified')}
                   fullWidth
                 >
-                  Unkategorisiert
+                  Offen
                 </Button>
                 <Button
                   variant="outlined"

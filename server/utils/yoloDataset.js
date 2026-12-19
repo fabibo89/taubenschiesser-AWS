@@ -1,6 +1,6 @@
 /**
  * Helpers for YOLO training export from Detection docs.
- * Positives = confirmed_pigeon boxes; negatives = empty-label background images.
+ * Positives = confirmed pigeon boxes; negatives = rejected pigeon images.
  */
 
 function num(value) {
@@ -54,18 +54,81 @@ function pickImageUrl(doc) {
   return null;
 }
 
+const {
+  isConfirmedPigeon,
+  isRejectedPigeon,
+  isConfirmedStatus,
+  isCatClass,
+  isRejectedStatus,
+  normalizeReviewStatus,
+  docClassOf
+} = require('./reviewStatus');
+
+function espParallelHasHit(espParallel) {
+  if (!Array.isArray(espParallel)) return false;
+  return espParallel.some((entry) => {
+    if (!entry || typeof entry !== 'object' || entry.pending) return false;
+    const count = Number(entry.count);
+    if (Number.isFinite(count) && count > 0) return true;
+    return Array.isArray(entry.birds) && entry.birds.length > 0;
+  });
+}
+
+function birdClassName(bird, doc) {
+  if (bird?.class) return bird.class;
+  if (bird?.role === 'main') return docClassOf(doc);
+  return 'bird';
+}
+
+/** Confirmed pigeon, including tooFar. Those stay pigeons and are not negatives. */
+function isReviewedPigeon(bird, doc) {
+  if (!isConfirmedStatus(bird?.review?.status)) return false;
+  if (bird?.review?.status === 'confirmed_chip') return false;
+  if (bird?.review?.status === 'confirmed_pigeon' || bird?.review?.status === 'too_far') return true;
+  return !isCatClass(birdClassName(bird, doc));
+}
+
+/**
+ * P4 reported a bird, the frame is fully reviewed, and no bird is a pigeon.
+ * Example: P4 said bird, review says chip. Export that frame as an empty label.
+ */
+function isP4FalsePositiveNegative(doc) {
+  if (!espParallelHasHit(doc?.esp_parallel)) return false;
+  if (positiveBoxesFromDoc(doc).length > 0) return false;
+
+  const birds = Array.isArray(doc?.birds) ? doc.birds : [];
+  if (birds.length > 0) {
+    if (birds.some((bird) => !normalizeReviewStatus(bird?.review?.status))) return false;
+    if (birds.some((bird) => isReviewedPigeon(bird, doc))) return false;
+    return true;
+  }
+
+  const status = normalizeReviewStatus(doc?.classification_status);
+  if (!status) return false;
+  if (
+    doc?.classification_status === 'confirmed_pigeon'
+    || doc?.classification_status === 'too_far'
+    || (status === 'confirmed' && !isCatClass(docClassOf(doc)))
+  ) {
+    return false;
+  }
+  return status === 'rejected' || isCatClass(docClassOf(doc));
+}
+
 function positiveBoxesFromDoc(doc) {
   const birds = Array.isArray(doc?.birds) ? doc.birds : [];
   const boxes = [];
   for (const bird of birds) {
-    if (bird?.review?.status !== 'confirmed_pigeon') continue;
+    if (!isConfirmedPigeon(bird, doc)) continue;
     const bbox = bboxFromBird(bird);
     if (bbox) boxes.push(bbox);
   }
   if (boxes.length) return boxes;
 
   // Legacy: no birds[], but doc classified as pigeon with a target box
-  if (doc?.classification_status === 'confirmed_pigeon') {
+  const legacyPigeon = doc?.classification_status === 'confirmed_pigeon'
+    || (doc?.classification_status === 'confirmed' && !isCatClass(docClassOf(doc)));
+  if (legacyPigeon && doc.tooFar !== true) {
     const bbox = bboxFromBird(doc.target_bird) || copyBbox(doc.target_bird?.bbox);
     if (bbox) return [bbox];
   }
@@ -73,16 +136,20 @@ function positiveBoxesFromDoc(doc) {
 }
 
 function isNonTrainStatus(status) {
-  return status === 'no_pigeon' || status === 'too_far';
+  return isRejectedStatus(status);
 }
 
 function isNegativeDoc(doc, positiveCount) {
   if (positiveCount > 0) return false;
   const birds = Array.isArray(doc?.birds) ? doc.birds : [];
   if (birds.length > 0) {
-    return birds.every((bird) => isNonTrainStatus(bird?.review?.status));
+    const pigeons = birds.filter((bird) => !isCatClass(
+      bird.class || (bird.role === 'main' ? docClassOf(doc) : 'bird')
+    ));
+    if (!pigeons.length) return false;
+    return pigeons.every((bird) => isRejectedPigeon(bird, doc));
   }
-  return isNonTrainStatus(doc?.classification_status);
+  return isRejectedStatus(doc?.classification_status) && !isCatClass(docClassOf(doc));
 }
 
 function classifyExportDoc(doc) {
@@ -93,7 +160,7 @@ function classifyExportDoc(doc) {
   if (boxes.length > 0) {
     return { kind: 'positive', boxes, reason: null };
   }
-  if (isNegativeDoc(doc, 0)) {
+  if (isNegativeDoc(doc, 0) || isP4FalsePositiveNegative(doc)) {
     return { kind: 'negative', boxes: [], reason: null };
   }
   return { kind: 'skip', reason: 'unreviewed', boxes: [] };
@@ -195,6 +262,8 @@ function imageSizeFromBuffer(buf) {
 
 function decodeImageBuffer(url) {
   if (!url || typeof url !== 'string') return null;
+  const { readStoredImageBuffer, isFileRef } = require('./detectionImageStore');
+  if (isFileRef(url)) return readStoredImageBuffer(url);
   if (url.startsWith('data:') && url.includes(',')) {
     const raw = url.slice(url.indexOf(',') + 1);
     try {
@@ -307,5 +376,7 @@ module.exports = {
   shortSideRatio,
   clampMinShortSide,
   isNonTrainStatus,
-  isNegativeDoc
+  isNegativeDoc,
+  isP4FalsePositiveNegative,
+  espParallelHasHit
 };

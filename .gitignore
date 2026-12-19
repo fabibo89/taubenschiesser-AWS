@@ -87,3 +87,6 @@ coverage/
 
 Cursor.code-workspace
 backups/
+
+# Detection JPEGs stay in the project folder, never in git
+data/

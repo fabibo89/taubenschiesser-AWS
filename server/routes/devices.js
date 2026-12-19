@@ -13,6 +13,7 @@ const panoramaScanImages = require('../utils/panoramaScanImages');
 const panoramaScanResults = require('../utils/panoramaScanResults');
 const { syncDeviceCameras } = require('../utils/deviceCameras');
 const { normalizeDeviceLayout, normalizeLayout, hasMotion, hasCameras } = require('../utils/deviceLayout');
+const { removeDetectionsAndImages } = require('../utils/detectionImageStore');
 
 const router = express.Router();
 
@@ -131,7 +132,14 @@ router.get('/', authenticateToken, async (req, res) => {
     if (deviceIds.length > 0) {
       const unclassifiedCounts = await Promise.all(
         deviceIds.map(id =>
-          Detection.countDocuments({ device: id, classification_status: null })
+          Detection.countDocuments({
+            device: id,
+            $or: [
+              { classification_status: null },
+              { classification_status: { $exists: false } },
+              { classification_status: 'unclassified' }
+            ]
+          })
         )
       );
       deviceIds.forEach((id, i) => {
@@ -225,6 +233,7 @@ router.post('/', authenticateToken, [
       camera,
       cameras: Array.isArray(cameras) ? cameras : undefined,
       taubenschiesser,
+      monitorArmed: req.body.monitorArmed === true,
       owner: req.user.userId
     });
 
@@ -327,7 +336,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
 
     const deviceId = device._id;
     const [detections, routeImgs, panoramaImgs, panoramaResults] = await Promise.all([
-      Detection.deleteMany({ device: deviceId }),
+      removeDetectionsAndImages(Detection, { device: deviceId }),
       routeImages.clearAll(deviceId),
       panoramaScanImages.clear(deviceId),
       panoramaScanResults.clear(deviceId)

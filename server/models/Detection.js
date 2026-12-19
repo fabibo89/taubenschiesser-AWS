@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { persistDetectionImages } = require('../utils/detectionImageStore');
 
 const detectionSchema = new mongoose.Schema({
   device: {
@@ -87,7 +88,8 @@ const detectionSchema = new mongoose.Schema({
     },
     esp_rot: Number,
     esp_tilt: Number,
-    is_target_bird: Boolean
+    is_target_bird: Boolean,
+    tooFar: { type: Boolean, default: false }
   },
   // One entry per bird in the image. Tinder reviews only role "main".
   birds: [{
@@ -110,10 +112,15 @@ const detectionSchema = new mongoose.Schema({
       width: Number,
       height: Number
     },
+    class: { type: String, default: 'bird' },
+    confidence: Number,
+    /** YOLO26m cat at same IoU as this bird (no separate c* bird). */
+    yoloCatConfidence: Number,
+    tooFar: { type: Boolean, default: false },
     review: {
       status: {
         type: String,
-        enum: ['confirmed_pigeon', 'no_pigeon', 'too_far', null],
+        enum: ['confirmed', 'rejected', 'confirmed_pigeon', 'confirmed_chip', 'no_pigeon', 'no_chip', null],
         default: null
       },
       source: String,
@@ -154,10 +161,11 @@ const detectionSchema = new mongoose.Schema({
         enum: ['tapo', 'raspberry-pi', 'local', 'both', 'unknown', 'direct', null]
       },
       iou_to_bird: Number,
+      tooFar: { type: Boolean, default: false },
       review: {
         status: {
           type: String,
-          enum: ['confirmed_pigeon', 'no_pigeon', 'too_far', null],
+          enum: ['confirmed', 'rejected', 'confirmed_pigeon', 'confirmed_chip', 'no_pigeon', 'no_chip', null],
           default: null
         },
         source: String,
@@ -195,8 +203,19 @@ const detectionSchema = new mongoose.Schema({
   },
   classification_status: {
     type: String,
-    enum: ['unclassified', 'confirmed_pigeon', 'no_pigeon', 'too_far', null],
+    enum: ['unclassified', 'confirmed', 'rejected', 'confirmed_pigeon', 'confirmed_chip', 'no_pigeon', 'no_chip', null],
     default: null
+  },
+  /** Pigeon vs chip from main bird class — index-friendly list filters */
+  subjectKind: {
+    type: String,
+    enum: ['pigeon', 'chip'],
+    default: 'pigeon'
+  },
+  /** Main bird is a confirmed pigeon whose box is too small or too far for training. */
+  tooFar: {
+    type: Boolean,
+    default: false
   },
   classifiedAt: {
     type: Date
@@ -243,7 +262,7 @@ const detectionSchema = new mongoose.Schema({
     type: Boolean,
     default: undefined
   },
-  // Slave (etc.) stills at scan/route pose when detection was saved (no YOLO)
+  // Slave (etc.) stills at scan/route pose; optional cloud YOLO (same model as master live run)
   scanPhotos: [{
     cameraId: String,
     cameraName: String,
@@ -263,6 +282,31 @@ const detectionSchema = new mongoose.Schema({
     capturedAt: {
       type: Date,
       default: Date.now
+    },
+    cloudYolo: {
+      model: { name: String, version: String },
+      detections: [{
+        class: String,
+        proposal: String,
+        confidence: Number,
+        bbox: {
+          x: Number,
+          y: Number,
+          width: Number,
+          height: Number
+        },
+        position: {
+          center_x: Number,
+          center_y: Number,
+          width: Number,
+          height: Number
+        }
+      }],
+      imageInfo: {
+        width: Number,
+        height: Number
+      },
+      processingTime: Number
     }
   }],
   // Stills at aim pose, before shoot/deterrence (Foto vor Vertreibung)
@@ -332,11 +376,21 @@ const detectionSchema = new mongoose.Schema({
   timestamps: true
 });
 
+detectionSchema.pre('save', function persistImagesBeforeSave(next) {
+  try {
+    persistDetectionImages(this);
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Index for efficient queries
 detectionSchema.index({ device: 1, processedAt: -1 });
 detectionSchema.index({ processedAt: -1 });
 // For unclassified list (Tauben-Tinder): find by device + classification_status + sort by date
 detectionSchema.index({ device: 1, classification_status: 1, processedAt: -1 });
+detectionSchema.index({ device: 1, subjectKind: 1, classification_status: 1, processedAt: -1 });
 // Covering index for GET /detections/statistics (30-day dashboard) – avoids reading full ~3MB docs
 detectionSchema.index({ device: 1, processedAt: -1, classification_status: 1, temperature: 1 });
 // Review queues (Modell erstellen): filter by replay model without full collection scan

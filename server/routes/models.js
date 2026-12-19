@@ -37,7 +37,8 @@ const {
   requestBenchmarkStop
 } = require('../services/espBenchmark');
 const {
-  buildNegativeClustersFromDocs
+  buildNegativeClustersFromDocs,
+  buildPositionBoxClusters
 } = require('../utils/negativeDuplicates');
 const {
   getEspExportStatus,
@@ -77,124 +78,368 @@ function hasStoredImage(field) {
   };
 }
 
-router.get('/dataset', authenticateToken, async (req, res) => {
-  try {
-    const devices = await Device.find({ owner: req.user.userId }).select('_id');
-    const deviceIds = devices.map((device) => device._id);
+function replayCatalog(requestedId) {
+  const replayModels = listModels()
+    .filter((model) => model.role !== 'live')
+    .map((model) => {
+      const onnx = (model.artifacts || []).find((a) => a.runtime === 'onnx');
+      return {
+        id: model.id,
+        name: model.name,
+        role: model.role,
+        present: Boolean(onnx?.present),
+        file: onnx?.file || null,
+        input: onnx?.input || null
+      };
+    });
+  const preferred = replayModels.find((m) => m.id === requestedId && m.present)
+    || replayModels.find((m) => m.id === 'yolo26l' && m.present)
+    || replayModels.find((m) => m.id === 'yolov8l' && m.present)
+    || replayModels.find((m) => m.present)
+    || null;
+  return { replayModels, preferred };
+}
 
-    const replayModels = listModels()
-      .filter((model) => model.role !== 'live')
-      .map((model) => {
-        const onnx = (model.artifacts || []).find((a) => a.runtime === 'onnx');
-        return {
-          id: model.id,
-          name: model.name,
-          role: model.role,
-          present: Boolean(onnx?.present),
-          file: onnx?.file || null,
-          input: onnx?.input || null
-        };
-      });
+const EMPTY_REPLAY = {
+  done: 0,
+  pending: 0,
+  confirmedMainMatched: 0,
+  confirmedMainMissed: 0,
+  confirmedMainPendingL: 0,
+  confirmedOnRun: 0,
+  sideMatched: 0,
+  sideUnmatched: 0,
+  newLBoxes: 0
+};
 
-    const requestedId = typeof req.query.modelId === 'string' ? req.query.modelId.trim() : '';
-    const preferred = replayModels.find((m) => m.id === requestedId && m.present)
-      || replayModels.find((m) => m.id === 'yolo26l' && m.present)
-      || replayModels.find((m) => m.id === 'yolov8l' && m.present)
-      || replayModels.find((m) => m.present)
-      || null;
+function imagePresenceExpr() {
+  return {
+    $or: [
+      hasStoredImage('$image.url'),
+      hasStoredImage('$zoomed_image.url'),
+      hasStoredImage('$tapo_image.url'),
+      hasStoredImage('$tapo_zoomed_image.url'),
+      hasStoredImage('$raspberry_pi_image.url'),
+      hasStoredImage('$raspberry_pi_zoomed_image.url')
+    ]
+  };
+}
 
-    const empty = {
-      images: 0,
-      imagesWithBirds: 0,
-      birds: 0,
-      confirmedBirds: 0,
-      unconfirmedBirds: 0,
-      noPigeonBirds: 0,
-      tooFarBirds: 0,
-      sideBirds: 0,
-      replayModels,
-      selectedModel: preferred,
-      lModel: preferred,
-      lReplay: {
-        done: 0,
-        pending: 0,
-        confirmedMainMatched: 0,
-        confirmedMainMissed: 0,
-        confirmedMainPendingL: 0,
-        sideMatched: 0,
-        sideUnmatched: 0,
-        newLBoxes: 0
+/** Tile counts. Walks birds, not model_runs. */
+async function aggregateDatasetCounts(deviceIds) {
+  const [row] = await Detection.aggregate([
+    { $match: { device: { $in: deviceIds } } },
+    {
+      $project: {
+        classification_status: 1,
+        birds: { $ifNull: ['$birds', []] },
+        detections: { $ifNull: ['$detections', []] },
+        hasImage: imagePresenceExpr()
       }
-    };
-    if (deviceIds.length === 0) {
-      return res.json(empty);
+    },
+    {
+      $addFields: {
+        confirmedBirdsList: {
+          $filter: {
+            input: '$birds',
+            as: 'bird',
+            cond: {
+              $or: [
+                { $eq: ['$$bird.review.status', 'confirmed_pigeon'] },
+                {
+                  $and: [
+                    { $eq: ['$$bird.review.status', 'confirmed'] },
+                    { $not: { $in: [{ $toLower: { $ifNull: ['$$bird.class', 'bird'] } }, ['cat', 'cats', 'katze']] } }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        noPigeonBirdsList: {
+          $filter: {
+            input: '$birds',
+            as: 'bird',
+            cond: {
+              $or: [
+                { $eq: ['$$bird.review.status', 'no_pigeon'] },
+                {
+                  $and: [
+                    { $eq: ['$$bird.review.status', 'rejected'] },
+                    { $not: { $in: [{ $toLower: { $ifNull: ['$$bird.class', 'bird'] } }, ['cat', 'cats', 'katze']] } }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        chipBirdsList: {
+          $filter: {
+            input: '$birds',
+            as: 'bird',
+            cond: {
+              $or: [
+                { $eq: ['$$bird.review.status', 'confirmed_chip'] },
+                {
+                  $and: [
+                    { $eq: ['$$bird.review.status', 'confirmed'] },
+                    { $in: [{ $toLower: { $ifNull: ['$$bird.class', ''] } }, ['cat', 'cats', 'katze']] }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        tooFarBirdsList: {
+          $filter: {
+            input: '$birds',
+            as: 'bird',
+            cond: { $eq: ['$$bird.tooFar', true] }
+          }
+        },
+        confirmedMainBirdsList: {
+          $filter: {
+            input: '$birds',
+            as: 'bird',
+            cond: {
+              $and: [
+                {
+                  $or: [
+                    { $eq: ['$$bird.review.status', 'confirmed_pigeon'] },
+                    {
+                      $and: [
+                        { $eq: ['$$bird.review.status', 'confirmed'] },
+                        { $not: { $in: [{ $toLower: { $ifNull: ['$$bird.class', 'bird'] } }, ['cat', 'cats', 'katze']] } }
+                      ]
+                    }
+                  ]
+                },
+                { $eq: ['$$bird.role', 'main'] }
+              ]
+            }
+          }
+        },
+        sideBirdsList: {
+          $filter: {
+            input: '$birds',
+            as: 'bird',
+            cond: { $eq: ['$$bird.role', 'side'] }
+          }
+        }
+      }
+    },
+    {
+      $addFields: {
+        birdCount: {
+          $cond: [
+            { $gt: [{ $size: '$birds' }, 0] },
+            {
+              $size: {
+                $filter: {
+                  input: '$birds',
+                  as: 'bird',
+                  cond: {
+                    $and: [
+                      { $not: { $in: ['$$bird.review.status', ['no_pigeon', 'rejected']] } },
+                      { $ne: ['$$bird.review.status', 'confirmed_chip'] },
+                      {
+                        $not: {
+                          $and: [
+                            { $eq: ['$$bird.review.status', 'confirmed'] },
+                            { $in: [{ $toLower: { $ifNull: ['$$bird.class', ''] } }, ['cat', 'cats', 'katze']] }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              $cond: [
+                { $in: ['$classification_status', ['no_pigeon', 'confirmed_chip', 'rejected']] },
+                0,
+                {
+                  $size: {
+                    $filter: {
+                      input: '$detections',
+                      as: 'det',
+                      cond: {
+                        $in: [
+                          { $toLower: { $ifNull: ['$$det.class', ''] } },
+                          BIRD_CLASSES
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        confirmedCount: {
+          $cond: [
+            { $gt: [{ $size: '$birds' }, 0] },
+            { $size: '$confirmedBirdsList' },
+            { $cond: [{ $in: ['$classification_status', ['confirmed_pigeon', 'confirmed']] }, 1, 0] }
+          ]
+        },
+        noPigeonCount: {
+          $cond: [
+            { $gt: [{ $size: '$birds' }, 0] },
+            { $size: '$noPigeonBirdsList' },
+            { $cond: [{ $in: ['$classification_status', ['no_pigeon', 'rejected']] }, 1, 0] }
+          ]
+        },
+        unconfirmedCount: {
+          $cond: [
+            { $gt: [{ $size: '$birds' }, 0] },
+            {
+              $size: {
+                $filter: {
+                  input: '$birds',
+                  as: 'bird',
+                  cond: {
+                    $not: {
+                      $in: [
+                        { $ifNull: ['$$bird.review.status', null] },
+                        ['confirmed_pigeon', 'confirmed_chip', 'no_pigeon', 'confirmed', 'rejected']
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            {
+              $cond: [
+                {
+                  $in: [
+                    { $ifNull: ['$classification_status', null] },
+                    ['confirmed_pigeon', 'confirmed_chip', 'no_pigeon', 'confirmed', 'rejected']
+                  ]
+                },
+                0,
+                {
+                  $size: {
+                    $filter: {
+                      input: '$detections',
+                      as: 'det',
+                      cond: {
+                        $in: [
+                          { $toLower: { $ifNull: ['$$det.class', ''] } },
+                          BIRD_CLASSES
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        chipCount: {
+          $cond: [
+            { $gt: [{ $size: '$birds' }, 0] },
+            { $size: '$chipBirdsList' },
+            { $cond: [{ $eq: ['$classification_status', 'confirmed_chip'] }, 1, 0] }
+          ]
+        },
+        tooFarCount: {
+          $cond: [
+            { $gt: [{ $size: '$birds' }, 0] },
+            { $size: '$tooFarBirdsList' },
+            {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: ['$tooFar', true] },
+                    { $in: ['$classification_status', ['confirmed_pigeon', 'confirmed']] }
+                  ]
+                },
+                1,
+                0
+              ]
+            }
+          ]
+        },
+        sideCount: { $size: '$sideBirdsList' },
+        confirmedMainCount: {
+          $cond: [
+            { $gt: [{ $size: '$birds' }, 0] },
+            { $size: '$confirmedMainBirdsList' },
+            { $cond: [{ $in: ['$classification_status', ['confirmed_pigeon', 'confirmed']] }, 1, 0] }
+          ]
+        }
+      }
+    },
+    {
+      $group: {
+        _id: null,
+        docs: { $sum: 1 },
+        images: { $sum: { $cond: ['$hasImage', 1, 0] } },
+        imagesWithBirds: {
+          $sum: {
+            $cond: [
+              { $and: ['$hasImage', { $gt: ['$birdCount', 0] }] },
+              1,
+              0
+            ]
+          }
+        },
+        birds: { $sum: '$birdCount' },
+        confirmedBirds: { $sum: '$confirmedCount' },
+        unconfirmedBirds: { $sum: '$unconfirmedCount' },
+        noPigeonBirds: { $sum: '$noPigeonCount' },
+        confirmedChipBirds: { $sum: '$chipCount' },
+        tooFarBirds: { $sum: '$tooFarCount' },
+        sideBirds: { $sum: '$sideCount' },
+        confirmedMainBirds: { $sum: '$confirmedMainCount' }
+      }
     }
+  ]).allowDiskUse(true);
+  return row || {};
+}
 
-    const lName = preferred?.name || '';
-    if (!lName) {
-      return res.json(empty);
-    }
-
-    const [row] = await Detection.aggregate([
-      { $match: { device: { $in: deviceIds } } },
+/** Match stats for one side model. Only documents that already have that run. */
+async function aggregateReplayStats(deviceIds, lName) {
+  if (!lName || deviceIds.length === 0) return { ...EMPTY_REPLAY };
+  const match = { device: { $in: deviceIds }, 'model_runs.model.name': lName };
+  const [totalDocs, doneDocs, rows] = await Promise.all([
+    Detection.countDocuments({ device: { $in: deviceIds } }),
+    Detection.countDocuments(match),
+    Detection.aggregate([
+      { $match: match },
       {
         $project: {
           classification_status: 1,
           birds: { $ifNull: ['$birds', []] },
-          detections: { $ifNull: ['$detections', []] },
-          model_runs: { $ifNull: ['$model_runs', []] },
-          hasImage: {
-            $or: [
-              hasStoredImage('$image.url'),
-              hasStoredImage('$zoomed_image.url'),
-              hasStoredImage('$tapo_image.url'),
-              hasStoredImage('$tapo_zoomed_image.url'),
-              hasStoredImage('$raspberry_pi_image.url'),
-              hasStoredImage('$raspberry_pi_zoomed_image.url')
-            ]
+          lBoxes: {
+            $let: {
+              vars: {
+                run: {
+                  $first: {
+                    $filter: {
+                      input: { $ifNull: ['$model_runs', []] },
+                      as: 'run',
+                      cond: { $eq: ['$$run.model.name', lName] }
+                    }
+                  }
+                }
+              },
+              in: { $ifNull: ['$$run.boxes', []] }
+            }
           }
         }
       },
       {
         $addFields: {
-          lRun: {
-            $first: {
-              $filter: {
-                input: '$model_runs',
-                as: 'run',
-                cond: { $eq: ['$$run.model.name', lName] }
-              }
-            }
-          },
-          confirmedBirdsList: {
-            $filter: {
-              input: '$birds',
-              as: 'bird',
-              cond: { $eq: ['$$bird.review.status', 'confirmed_pigeon'] }
-            }
-          },
-          noPigeonBirdsList: {
-            $filter: {
-              input: '$birds',
-              as: 'bird',
-              cond: { $eq: ['$$bird.review.status', 'no_pigeon'] }
-            }
-          },
-          tooFarBirdsList: {
-            $filter: {
-              input: '$birds',
-              as: 'bird',
-              cond: { $eq: ['$$bird.review.status', 'too_far'] }
-            }
-          },
-          // Main-Kennzahlen (trifft/verfehlt): nur role=main
           confirmedMainBirdsList: {
             $filter: {
               input: '$birds',
               as: 'bird',
               cond: {
                 $and: [
-                  { $eq: ['$$bird.review.status', 'confirmed_pigeon'] },
+                  { $in: ['$$bird.review.status', ['confirmed_pigeon', 'confirmed']] },
                   { $eq: ['$$bird.role', 'main'] }
                 ]
               }
@@ -206,115 +451,7 @@ router.get('/dataset', authenticateToken, async (req, res) => {
               as: 'bird',
               cond: { $eq: ['$$bird.role', 'side'] }
             }
-          }
-        }
-      },
-      {
-        $addFields: {
-          hasLRun: { $cond: [{ $ifNull: ['$lRun', false] }, true, false] },
-          lBoxes: { $ifNull: ['$lRun.boxes', []] },
-          // „Vögel“: confirmed + noch offen — keine no_pigeon
-          birdCount: {
-            $cond: [
-              { $gt: [{ $size: '$birds' }, 0] },
-              {
-                $size: {
-                  $filter: {
-                    input: '$birds',
-                    as: 'bird',
-                    cond: { $ne: ['$$bird.review.status', 'no_pigeon'] }
-                  }
-                }
-              },
-              {
-                $cond: [
-                  { $eq: ['$classification_status', 'no_pigeon'] },
-                  0,
-                  {
-                    $size: {
-                      $filter: {
-                        input: '$detections',
-                        as: 'det',
-                        cond: {
-                          $in: [
-                            { $toLower: { $ifNull: ['$$det.class', ''] } },
-                            BIRD_CLASSES
-                          ]
-                        }
-                      }
-                    }
-                  }
-                ]
-              }
-            ]
           },
-          confirmedCount: {
-            $cond: [
-              { $gt: [{ $size: '$birds' }, 0] },
-              { $size: '$confirmedBirdsList' },
-              { $cond: [{ $eq: ['$classification_status', 'confirmed_pigeon'] }, 1, 0] }
-            ]
-          },
-          noPigeonCount: {
-            $cond: [
-              { $gt: [{ $size: '$birds' }, 0] },
-              { $size: '$noPigeonBirdsList' },
-              { $cond: [{ $eq: ['$classification_status', 'no_pigeon'] }, 1, 0] }
-            ]
-          },
-          // Einzeldetections ohne Review-Entscheidung (noch offen)
-          unconfirmedCount: {
-            $cond: [
-              { $gt: [{ $size: '$birds' }, 0] },
-              {
-                $size: {
-                  $filter: {
-                    input: '$birds',
-                    as: 'bird',
-                    cond: {
-                      $not: {
-                        $in: [
-                          { $ifNull: ['$$bird.review.status', null] },
-                          ['confirmed_pigeon', 'no_pigeon', 'too_far']
-                        ]
-                      }
-                    }
-                  }
-                }
-              },
-              {
-                $cond: [
-                  {
-                    $in: [
-                      { $ifNull: ['$classification_status', null] },
-                      ['confirmed_pigeon', 'no_pigeon', 'too_far']
-                    ]
-                  },
-                  0,
-                  {
-                    $size: {
-                      $filter: {
-                        input: '$detections',
-                        as: 'det',
-                        cond: {
-                          $in: [
-                            { $toLower: { $ifNull: ['$$det.class', ''] } },
-                            BIRD_CLASSES
-                          ]
-                        }
-                      }
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          tooFarCount: { $size: '$tooFarBirdsList' },
-          sideCount: { $size: '$sideBirdsList' }
-        }
-      },
-      {
-        $addFields: {
           lMatchedIds: {
             $setUnion: [
               {
@@ -355,7 +492,7 @@ router.get('/dataset', authenticateToken, async (req, res) => {
                     $not: {
                       $in: [
                         { $ifNull: ['$$box.review.status', null] },
-                        ['confirmed_pigeon', 'no_pigeon']
+                        ['confirmed_pigeon', 'no_pigeon', 'confirmed', 'rejected']
                       ]
                     }
                   }
@@ -366,134 +503,125 @@ router.get('/dataset', authenticateToken, async (req, res) => {
         }
       },
       {
-        $addFields: {
-          newLBoxCount: { $size: '$openNewLBoxes' },
-          confirmedMatched: {
-            $size: {
-              $filter: {
-                input: '$confirmedMainBirdsList',
-                as: 'bird',
-                cond: { $in: ['$$bird.bird_id', '$lMatchedIds'] }
-              }
-            }
-          },
-          confirmedMissed: {
-            $cond: [
-              '$hasLRun',
-              {
-                $size: {
-                  $filter: {
-                    input: '$confirmedMainBirdsList',
-                    as: 'bird',
-                    cond: { $not: [{ $in: ['$$bird.bird_id', '$lMatchedIds'] }] }
-                  }
-                }
-              },
-              0
-            ]
-          },
-          confirmedPending: {
-            $cond: [
-              '$hasLRun',
-              0,
-              {
-                $cond: [
-                  { $gt: [{ $size: '$birds' }, 0] },
-                  { $size: '$confirmedMainBirdsList' },
-                  { $cond: [{ $eq: ['$classification_status', 'confirmed_pigeon'] }, 1, 0] }
-                ]
-              }
-            ]
-          },
-          sideMatched: {
-            $cond: [
-              '$hasLRun',
-              {
-                $size: {
-                  $filter: {
-                    input: '$sideBirdsList',
-                    as: 'bird',
-                    cond: { $in: ['$$bird.bird_id', '$lMatchedIds'] }
-                  }
-                }
-              },
-              0
-            ]
-          },
-          sideUnmatched: {
-            $cond: [
-              '$hasLRun',
-              {
-                $size: {
-                  $filter: {
-                    input: '$sideBirdsList',
-                    as: 'bird',
-                    cond: { $not: [{ $in: ['$$bird.bird_id', '$lMatchedIds'] }] }
-                  }
-                }
-              },
-              0
-            ]
-          }
-        }
-      },
-      {
         $group: {
           _id: null,
-          images: { $sum: { $cond: ['$hasImage', 1, 0] } },
-          imagesWithBirds: {
+          confirmedOnRun: {
             $sum: {
               $cond: [
-                { $and: ['$hasImage', { $gt: ['$birdCount', 0] }] },
-                1,
-                0
+                { $gt: [{ $size: '$birds' }, 0] },
+                { $size: '$confirmedMainBirdsList' },
+                { $cond: [{ $in: ['$classification_status', ['confirmed_pigeon', 'confirmed']] }, 1, 0] }
               ]
             }
           },
-          birds: { $sum: '$birdCount' },
-          confirmedBirds: { $sum: '$confirmedCount' },
-          unconfirmedBirds: { $sum: '$unconfirmedCount' },
-          noPigeonBirds: { $sum: '$noPigeonCount' },
-          tooFarBirds: { $sum: '$tooFarCount' },
-          sideBirds: { $sum: '$sideCount' },
-          lDone: { $sum: { $cond: ['$hasLRun', 1, 0] } },
-          lPending: { $sum: { $cond: ['$hasLRun', 0, 1] } },
-          confirmedMainMatched: { $sum: '$confirmedMatched' },
-          confirmedMainMissed: { $sum: '$confirmedMissed' },
-          confirmedMainPendingL: { $sum: '$confirmedPending' },
-          sideMatched: { $sum: '$sideMatched' },
-          sideUnmatched: { $sum: '$sideUnmatched' },
-          newLBoxes: { $sum: { $cond: ['$hasLRun', '$newLBoxCount', 0] } }
+          confirmedMainMatched: {
+            $sum: {
+              $size: {
+                $filter: {
+                  input: '$confirmedMainBirdsList',
+                  as: 'bird',
+                  cond: { $in: ['$$bird.bird_id', '$lMatchedIds'] }
+                }
+              }
+            }
+          },
+          confirmedMainMissed: {
+            $sum: {
+              $size: {
+                $filter: {
+                  input: '$confirmedMainBirdsList',
+                  as: 'bird',
+                  cond: { $not: [{ $in: ['$$bird.bird_id', '$lMatchedIds'] }] }
+                }
+              }
+            }
+          },
+          sideMatched: {
+            $sum: {
+              $size: {
+                $filter: {
+                  input: '$sideBirdsList',
+                  as: 'bird',
+                  cond: { $in: ['$$bird.bird_id', '$lMatchedIds'] }
+                }
+              }
+            }
+          },
+          sideUnmatched: {
+            $sum: {
+              $size: {
+                $filter: {
+                  input: '$sideBirdsList',
+                  as: 'bird',
+                  cond: { $not: [{ $in: ['$$bird.bird_id', '$lMatchedIds'] }] }
+                }
+              }
+            }
+          },
+          newLBoxes: { $sum: { $size: '$openNewLBoxes' } }
         }
       }
-    ]).allowDiskUse(true);
+    ]).allowDiskUse(true)
+  ]);
+  const row = rows[0] || {};
+  return {
+    done: doneDocs,
+    pending: Math.max(0, totalDocs - doneDocs),
+    confirmedMainMatched: row.confirmedMainMatched || 0,
+    confirmedMainMissed: row.confirmedMainMissed || 0,
+    confirmedOnRun: row.confirmedOnRun || 0,
+    sideMatched: row.sideMatched || 0,
+    sideUnmatched: row.sideUnmatched || 0,
+    newLBoxes: row.newLBoxes || 0
+  };
+}
 
+router.get('/dataset', authenticateToken, async (req, res) => {
+  try {
+    const devices = await Device.find({ owner: req.user.userId }).select('_id');
+    const deviceIds = devices.map((device) => device._id);
+    const requestedId = typeof req.query.modelId === 'string' ? req.query.modelId.trim() : '';
+    const { replayModels, preferred } = replayCatalog(requestedId);
+    const row = deviceIds.length ? await aggregateDatasetCounts(deviceIds) : {};
     res.json({
-      images: row?.images || 0,
-      imagesWithBirds: row?.imagesWithBirds || 0,
-      birds: row?.birds || 0,
-      confirmedBirds: row?.confirmedBirds || 0,
-      unconfirmedBirds: row?.unconfirmedBirds || 0,
-      noPigeonBirds: row?.noPigeonBirds || 0,
-      tooFarBirds: row?.tooFarBirds || 0,
-      sideBirds: row?.sideBirds || 0,
+      images: row.images || 0,
+      imagesWithBirds: row.imagesWithBirds || 0,
+      birds: row.birds || 0,
+      confirmedBirds: row.confirmedBirds || 0,
+      unconfirmedBirds: row.unconfirmedBirds || 0,
+      noPigeonBirds: row.noPigeonBirds || 0,
+      confirmedChipBirds: row.confirmedChipBirds || 0,
+      tooFarBirds: row.tooFarBirds || 0,
+      sideBirds: row.sideBirds || 0,
+      docs: row.docs || 0,
+      confirmedMainBirds: row.confirmedMainBirds || 0,
       replayModels,
       selectedModel: preferred,
       lModel: preferred,
-      lReplay: {
-        done: row?.lDone || 0,
-        pending: row?.lPending || 0,
-        confirmedMainMatched: row?.confirmedMainMatched || 0,
-        confirmedMainMissed: row?.confirmedMainMissed || 0,
-        confirmedMainPendingL: row?.confirmedMainPendingL || 0,
-        sideMatched: row?.sideMatched || 0,
-        sideUnmatched: row?.sideUnmatched || 0,
-        newLBoxes: row?.newLBoxes || 0
-      }
+      lReplay: { ...EMPTY_REPLAY }
     });
   } catch (error) {
     logger.error('Dataset stats error:', error);
     res.status(500).json({ error: 'Kennzahlen konnten nicht geladen werden' });
+  }
+});
+
+router.get('/dataset/replay-stats', authenticateToken, async (req, res) => {
+  try {
+    const devices = await Device.find({ owner: req.user.userId }).select('_id');
+    const deviceIds = devices.map((device) => device._id);
+    const requestedId = typeof req.query.modelId === 'string' ? req.query.modelId.trim() : '';
+    const { preferred } = replayCatalog(requestedId);
+    const lName = preferred?.name || '';
+    const stats = await aggregateReplayStats(deviceIds, lName);
+    res.json({
+      modelId: preferred?.id || null,
+      modelName: lName,
+      ...stats
+    });
+  } catch (error) {
+    logger.error('Dataset replay stats error:', error);
+    res.status(500).json({ error: 'Nebenmodell-Kennzahlen konnten nicht geladen werden' });
   }
 });
 
@@ -946,7 +1074,7 @@ function sizeFilterCandidatesFromDoc(doc, minShortSide) {
   const birds = Array.isArray(doc.birds) ? doc.birds : [];
 
   for (const bird of birds) {
-    if (bird?.review?.status !== 'confirmed_pigeon') continue;
+    if (!require('../utils/reviewStatus').isConfirmedPigeon(bird, doc) || bird.tooFar === true) continue;
     if (!bird.bird_id) continue;
     const bbox = bboxFromBird(bird);
     const ratio = shortSideRatio(bbox, imageInfo);
@@ -970,8 +1098,8 @@ async function loadSizeFilterCandidates(deviceIds, minShortSide, { limit = null 
   const query = {
     device: { $in: deviceIds },
     $or: [
-      { 'birds.review.status': 'confirmed_pigeon' },
-      { classification_status: 'confirmed_pigeon' }
+      { 'birds.review.status': { $in: ['confirmed_pigeon', 'confirmed'] } },
+      { classification_status: { $in: ['confirmed_pigeon', 'confirmed'] } }
     ]
   };
 
@@ -1010,7 +1138,7 @@ function cloneReview(review) {
 
 function applyLReviewToDoc(detection, { preferred, boxIndex, action }) {
   const reviewSource = `l-review:${preferred.name}`;
-  const status = action === 'confirm_pigeon' ? 'confirmed_pigeon' : 'no_pigeon';
+  const status = action === 'confirm_pigeon' || action === 'confirm' ? 'confirmed' : 'rejected';
   const main = (detection.birds || []).find((bird) => bird.role === 'main');
   const undo = {
     kind: 'l-review',
@@ -1035,14 +1163,14 @@ function applyLReviewToDoc(detection, { preferred, boxIndex, action }) {
   }
   undo.previous.boxReview = cloneReview(run.boxes[boxIndex].review);
   run.boxes[boxIndex].review = { status, source: reviewSource, at: new Date() };
-  if (status === 'confirmed_pigeon') {
+  if (status === 'confirmed') {
     applyMainReview(detection, { status, source: reviewSource, at: new Date() });
   } else {
     const allBoxesReviewedNo = run.boxes.every((box) => (
-      box?.review?.source === reviewSource && box?.review?.status === 'no_pigeon'
+      box?.review?.source === reviewSource && (box?.review?.status === 'rejected' || box?.review?.status === 'no_pigeon')
     ));
     if (allBoxesReviewedNo) {
-      applyMainReview(detection, { status: 'no_pigeon', source: reviewSource, at: new Date() });
+      applyMainReview(detection, { status: 'rejected', source: reviewSource, at: new Date() });
     }
   }
   if (typeof detection.markModified === 'function') {
@@ -1080,7 +1208,7 @@ function restoreLReviewUndo(detection, undo) {
 
 function applySideReviewWithUndo(detection, { preferred, birdId, action }) {
   const reviewSource = `side-review:${preferred.name}`;
-  const status = action === 'confirm_pigeon' ? 'confirmed_pigeon' : 'no_pigeon';
+  const status = action === 'confirm_pigeon' || action === 'confirm' ? 'confirmed' : 'rejected';
   const bird = (detection.birds || []).find((entry) => entry.role === 'side' && entry.bird_id === birdId);
   if (!bird) {
     throw Object.assign(new Error('Side-Vogel nicht gefunden'), { statusCode: 400 });
@@ -1193,7 +1321,7 @@ async function fetchLReviewTargets({ deviceIds, modelName, reviewSource, caseId,
               {
                 case: {
                   $and: [
-                    { $eq: ['$mainStatus', 'confirmed_pigeon'] },
+                    { $in: ['$mainStatus', ['confirmed_pigeon', 'confirmed']] },
                     { $eq: ['$mainMatched', false] }
                   ]
                 },
@@ -1202,7 +1330,7 @@ async function fetchLReviewTargets({ deviceIds, modelName, reviewSource, caseId,
               {
                 case: {
                   $and: [
-                    { $eq: ['$mainStatus', 'no_pigeon'] },
+                    { $in: ['$mainStatus', ['no_pigeon', 'rejected']] },
                     { $gt: ['$lBoxCount', 0] }
                   ]
                 },
@@ -1329,7 +1457,7 @@ async function fetchSideReviewTargets({ deviceIds, modelName, reviewSource, case
             {
               $in: [
                 { $ifNull: ['$sideBirdsList.review.status', null] },
-                ['confirmed_pigeon', 'no_pigeon']
+                ['confirmed_pigeon', 'no_pigeon', 'confirmed', 'rejected']
               ]
             }
           ]
@@ -1454,7 +1582,7 @@ router.get('/dataset/l-review', authenticateToken, async (req, res) => {
                 {
                   case: {
                     $and: [
-                      { $eq: ['$mainStatus', 'confirmed_pigeon'] },
+                      { $in: ['$mainStatus', ['confirmed_pigeon', 'confirmed']] },
                       { $eq: ['$mainMatched', false] }
                     ]
                   },
@@ -1463,7 +1591,7 @@ router.get('/dataset/l-review', authenticateToken, async (req, res) => {
                 {
                   case: {
                     $and: [
-                      { $eq: ['$mainStatus', 'no_pigeon'] },
+                      { $in: ['$mainStatus', ['no_pigeon', 'rejected']] },
                       { $gt: ['$lBoxCount', 0] }
                     ]
                   },
@@ -1684,8 +1812,8 @@ router.post('/dataset/l-review/accept-all', authenticateToken, async (req, res) 
       return res.status(400).json({ error: 'caseId muss A, B oder C sein' });
     }
     const action = req.body?.action || 'confirm_pigeon';
-    if (!['confirm_pigeon', 'no_pigeon'].includes(action)) {
-      return res.status(400).json({ error: 'action muss confirm_pigeon oder no_pigeon sein' });
+    if (!['confirm_pigeon', 'no_pigeon', 'confirm', 'reject'].includes(action)) {
+      return res.status(400).json({ error: 'action muss confirm oder reject sein' });
     }
 
     const deviceIds = await userDeviceIds(req.user.userId);
@@ -1784,8 +1912,8 @@ router.post('/dataset/l-review/:detectionId', authenticateToken, async (req, res
     }
 
     const action = req.body?.action;
-    if (!['confirm_pigeon', 'no_pigeon'].includes(action)) {
-      return res.status(400).json({ error: 'action muss confirm_pigeon oder no_pigeon sein' });
+    if (!['confirm_pigeon', 'no_pigeon', 'confirm', 'reject'].includes(action)) {
+      return res.status(400).json({ error: 'action muss confirm oder reject sein' });
     }
 
     const boxIndexRaw = req.body?.boxIndex;
@@ -1918,7 +2046,7 @@ router.get('/dataset/side-review', authenticateToken, async (req, res) => {
               {
                 $in: [
                   { $ifNull: ['$sideBirdsList.review.status', null] },
-                  ['confirmed_pigeon', 'no_pigeon']
+                  ['confirmed_pigeon', 'no_pigeon', 'confirmed', 'rejected']
                 ]
               }
             ]
@@ -2046,8 +2174,8 @@ router.post('/dataset/side-review/accept-all', authenticateToken, async (req, re
       return res.status(400).json({ error: 'caseId muss A oder B sein' });
     }
     const action = req.body?.action || 'confirm_pigeon';
-    if (!['confirm_pigeon', 'no_pigeon'].includes(action)) {
-      return res.status(400).json({ error: 'action muss confirm_pigeon oder no_pigeon sein' });
+    if (!['confirm_pigeon', 'no_pigeon', 'confirm', 'reject'].includes(action)) {
+      return res.status(400).json({ error: 'action muss confirm oder reject sein' });
     }
 
     const deviceIds = await userDeviceIds(req.user.userId);
@@ -2056,7 +2184,7 @@ router.post('/dataset/side-review/accept-all', authenticateToken, async (req, re
     }
 
     const reviewSource = `side-review:${preferred.name}`;
-    const status = action === 'confirm_pigeon' ? 'confirmed_pigeon' : 'no_pigeon';
+    const status = action === 'confirm_pigeon' || action === 'confirm' ? 'confirmed' : 'rejected';
     const batchSize = 100;
     let accepted = 0;
     let errors = 0;
@@ -2152,8 +2280,8 @@ router.post('/dataset/side-review/:detectionId', authenticateToken, async (req, 
     }
 
     const action = req.body?.action;
-    if (!['confirm_pigeon', 'no_pigeon'].includes(action)) {
-      return res.status(400).json({ error: 'action muss confirm_pigeon oder no_pigeon sein' });
+    if (!['confirm_pigeon', 'no_pigeon', 'confirm', 'reject'].includes(action)) {
+      return res.status(400).json({ error: 'action muss confirm oder reject sein' });
     }
 
     const birdId = typeof req.body?.birdId === 'string' ? req.body.birdId.trim() : '';
@@ -2227,7 +2355,7 @@ async function fetchNewReviewTargets({ deviceIds, modelName, limit }) {
         alreadyReviewed: {
           $in: [
             { $ifNull: ['$lRun.boxes.review.status', null] },
-            ['confirmed_pigeon', 'no_pigeon']
+            ['confirmed_pigeon', 'no_pigeon', 'confirmed', 'rejected']
           ]
         },
         caseId: { $literal: 'Neu' }
@@ -2310,7 +2438,7 @@ router.get('/dataset/new-review', authenticateToken, async (req, res) => {
                   $not: {
                     $in: [
                       { $ifNull: ['$lRun.boxes.review.status', null] },
-                      ['confirmed_pigeon', 'no_pigeon']
+                      ['confirmed_pigeon', 'no_pigeon', 'confirmed', 'rejected']
                     ]
                   }
                 }
@@ -2373,8 +2501,8 @@ router.post('/dataset/new-review/accept-all', authenticateToken, async (req, res
       return res.status(400).json({ error: 'caseId muss Neu sein' });
     }
     const action = req.body?.action || 'confirm_pigeon';
-    if (!['confirm_pigeon', 'no_pigeon'].includes(action)) {
-      return res.status(400).json({ error: 'action muss confirm_pigeon oder no_pigeon sein' });
+    if (!['confirm_pigeon', 'no_pigeon', 'confirm', 'reject'].includes(action)) {
+      return res.status(400).json({ error: 'action muss confirm oder reject sein' });
     }
 
     const deviceIds = await userDeviceIds(req.user.userId);
@@ -2481,8 +2609,8 @@ router.post('/dataset/new-review/:detectionId', authenticateToken, async (req, r
     }
 
     const action = req.body?.action;
-    if (!['confirm_pigeon', 'no_pigeon'].includes(action)) {
-      return res.status(400).json({ error: 'action muss confirm_pigeon oder no_pigeon sein' });
+    if (!['confirm_pigeon', 'no_pigeon', 'confirm', 'reject'].includes(action)) {
+      return res.status(400).json({ error: 'action muss confirm oder reject sein' });
     }
 
     const boxIndex = Number(req.body?.boxIndex);
@@ -2638,7 +2766,8 @@ router.post('/dataset/size-filter/mark-all', authenticateToken, async (req, res)
         for (const birdId of birdIds) {
           const result = applyBirdReview(detection, {
             birdId,
-            status: 'too_far',
+            status: 'confirmed',
+            tooFar: true,
             source: 'size-filter',
             at: new Date()
           });
@@ -2694,7 +2823,8 @@ router.post('/dataset/size-filter/:detectionId', authenticateToken, async (req, 
 
     const result = applyBirdReview(detection, {
       birdId,
-      status: 'too_far',
+      status: 'confirmed',
+      tooFar: true,
       source: 'size-filter',
       at: new Date()
     });
@@ -2740,7 +2870,7 @@ router.post('/:id/replay', authenticateToken, (req, res) => {
 });
 
 /**
- * „Keine Taube“ / too_far export negatives clustered by image.
+ * „Keine Taube“ export negatives clustered by image.
  * Query:
  *   mode=exact|similar (default exact)
  *   scope=image|detection
@@ -2752,9 +2882,8 @@ router.post('/:id/replay', authenticateToken, (req, res) => {
  */
 router.get('/dataset/negative-duplicates', authenticateToken, async (req, res) => {
   try {
-    const mode = String(req.query.mode || 'exact').toLowerCase() === 'similar'
-      ? 'similar'
-      : 'exact';
+    const modeRaw = String(req.query.mode || 'exact').toLowerCase();
+    const mode = modeRaw === 'similar' || modeRaw === 'position' ? modeRaw : 'exact';
     const scope = String(req.query.scope || 'image').toLowerCase() === 'detection'
       ? 'detection'
       : 'image';
@@ -2793,8 +2922,12 @@ router.get('/dataset/negative-duplicates', authenticateToken, async (req, res) =
     const filter = {
       device: { $in: deviceIds },
       $or: [
-        { classification_status: { $in: ['no_pigeon', 'too_far'] } },
-        { 'birds.review.status': { $in: ['no_pigeon', 'too_far'] } }
+        { classification_status: { $in: ['no_pigeon', 'rejected'] } },
+        { 'birds.review.status': { $in: ['no_pigeon', 'rejected'] } },
+        {
+          subjectKind: 'chip',
+          classification_status: { $in: ['confirmed', 'rejected', 'confirmed_chip', 'no_chip'] }
+        }
       ]
     };
     if (days > 0) {
@@ -2807,21 +2940,24 @@ router.get('/dataset/negative-duplicates', authenticateToken, async (req, res) =
     if (limit > 0) query = query.limit(limit);
 
     const cursor = query.lean().cursor({ batchSize: 24 });
+    const built = mode === 'position'
+      ? await buildPositionBoxClusters(cursor, { strict, minCount })
+      : await buildNegativeClustersFromDocs(cursor, {
+        mode,
+        scope,
+        unit,
+        strict,
+        minCount,
+        maxDistance,
+        concurrency: 4,
+        batchSize: 24
+      });
     const {
       clusters: clustersRaw,
       scanned,
       negatives,
       hashedCount
-    } = await buildNegativeClustersFromDocs(cursor, {
-      mode,
-      scope,
-      unit,
-      strict,
-      minCount,
-      maxDistance,
-      concurrency: 4,
-      batchSize: 24
-    });
+    } = built;
 
     const clusters = clustersRaw.map((c) => ({
       hash: c.hash,
@@ -2830,7 +2966,33 @@ router.get('/dataset/negative-duplicates', authenticateToken, async (req, res) =
       count: c.count,
       size: c.size,
       imageField: c.imageField,
+      poseLabel: c.poseLabel || null,
+      camPoseKey: c.camPoseKey || null,
+      camPoseLabel: c.camPoseLabel || null,
       maxDistance: c.maxDistance,
+      subgroups: (c.subgroups || []).map((sub) => ({
+        hash: sub.hash,
+        kind: sub.kind || 'similar',
+        count: sub.count,
+        firstAt: sub.firstAt,
+        lastAt: sub.lastAt,
+        thumbUrl: sub.thumbUrl || sub.detections?.[0]?.thumbUrl || null,
+        detections: (sub.detections || []).map((d) => ({
+          id: d.id,
+          memberKey: d.memberKey || d.id,
+          boxIndex: d.boxIndex,
+          birdId: d.birdId || null,
+          focusStatus: d.focusStatus || null,
+          processedAt: d.processedAt,
+          classification_status: d.classification_status,
+          boxes: d.boxes || [],
+          image_info: d.image_info || null,
+          thumbUrl: d.thumbUrl || null,
+          camera_source: d.camera_source || null,
+          camera_position: d.camera_position || null,
+          cam: d.cam || null
+        }))
+      })),
       firstAt: c.firstAt,
       lastAt: c.lastAt,
       thumbUrl: c.thumbUrl || c.detections[0]?.thumbUrl || null,
@@ -2890,7 +3052,8 @@ router.post('/dataset/negative-duplicates/delete', authenticateToken, async (req
       return res.status(403).json({ error: 'Access denied' });
     }
 
-    const result = await Detection.deleteMany({
+    const { removeDetectionsAndImages } = require('../utils/detectionImageStore');
+    const result = await removeDetectionsAndImages(Detection, {
       _id: { $in: ids },
       device: { $in: deviceIds }
     });

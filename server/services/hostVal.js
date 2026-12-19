@@ -128,7 +128,7 @@ async function materializeHostValSet(userId, state) {
     try {
       const doc = await Detection.findById(sample.id)
         .select(
-          'processedAt classification_status birds target_bird image_info '
+          'processedAt classification_status birds target_bird esp_parallel image_info '
           + 'image.url zoomed_image.url tapo_image.url tapo_zoomed_image.url '
           + 'raspberry_pi_image.url raspberry_pi_zoomed_image.url'
         )

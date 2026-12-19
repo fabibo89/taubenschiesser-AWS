@@ -34,12 +34,29 @@ import {
   VolumeUp as VolumeUpIcon,
   Flare as FlareIcon,
   Block as BlockIcon,
-  OpenInFull as OpenInFullIcon,
-  ZoomOutMap as ZoomOutMapIcon
+  OpenInFull as OpenInFullIcon
 } from '@mui/icons-material';
 import axios from 'axios';
 import { toast } from 'react-toastify';
 import { detectionSourceLabels } from '../utils/detectionSources';
+import {
+  buildDetectionImageOptions,
+  countModelTabImages,
+  formatModelBoxLabel,
+  espParallelBird,
+  espdetShowsMislabeledCat,
+  modelBoxChipParts,
+  modelLayersForImage
+} from '../utils/detectionModelFrames';
+import {
+  birdClassOf,
+  birdReviewStatus,
+  isCatClass,
+  isYoloChipBird,
+  normalizeReviewStatus,
+  reviewLabel as verdictLabel,
+  reviewLabelForBird
+} from '../utils/reviewStatus';
 
 /** Fullscreen-ish preview for detection images (data-URLs or http). */
 function ImageLightbox({ open, url, title, onClose }) {
@@ -393,30 +410,24 @@ function buildCompanionPhotoGroups(detection) {
   return { masterPhotos, slavePhotos };
 }
 
-/** All model runs for the Modelle tab (live + replay). */
-function getModelRunsForTab(detection) {
-  return (Array.isArray(detection?.model_runs) ? detection.model_runs : []).filter(Boolean);
-}
-
 const OVERVIEW_BOX = {
   confirmed: '#00e676',
+  chip: '#0277bd',
   rejected: '#ff1744',
   tooFar: '#9c27b0',
   unknown: '#9e9e9e'
 };
 
-function reviewColor(status) {
-  if (status === 'confirmed_pigeon') return OVERVIEW_BOX.confirmed;
-  if (status === 'no_pigeon') return OVERVIEW_BOX.rejected;
-  if (status === 'too_far') return OVERVIEW_BOX.tooFar;
+function reviewColor(status, tooFar, className) {
+  if (tooFar) return OVERVIEW_BOX.tooFar;
+  const normalized = normalizeReviewStatus(status);
+  if (normalized === 'confirmed') return isCatClass(className) ? OVERVIEW_BOX.chip : OVERVIEW_BOX.confirmed;
+  if (normalized === 'rejected') return OVERVIEW_BOX.rejected;
   return OVERVIEW_BOX.unknown;
 }
 
-function reviewLabel(status) {
-  if (status === 'confirmed_pigeon') return 'Taube';
-  if (status === 'no_pigeon') return 'Keine Taube';
-  if (status === 'too_far') return 'Zu weit';
-  return 'Offen';
+function reviewLabel(status, tooFar, className) {
+  return verdictLabel(status, className, tooFar);
 }
 
 /** Border style for Übersicht overlays: Main thicker; color by bird review / classification. */
@@ -431,34 +442,26 @@ function getOverviewDetectionBoxStyle(doc, det) {
   );
 
   let reviewStatus = null;
+  let tooFar = false;
+  let className = det?.class || 'bird';
   if (det?.bird_id && Array.isArray(doc?.birds)) {
     const bird = doc.birds.find((b) => b && b.bird_id === det.bird_id);
     reviewStatus = bird?.review?.status || null;
+    tooFar = bird?.tooFar === true;
+    className = birdClassOf(bird, doc);
   }
-  if (!reviewStatus && isMain) {
-    const cs = doc?.classification_status;
-    if (cs === 'confirmed_pigeon' || cs === 'no_pigeon' || cs === 'too_far') reviewStatus = cs;
+  if (!normalizeReviewStatus(reviewStatus) && isMain) {
+    reviewStatus = doc?.classification_status || reviewStatus;
+    tooFar = doc?.tooFar === true;
   }
 
-  const color = reviewColor(reviewStatus);
+  const color = reviewColor(reviewStatus, tooFar, className);
 
   return {
     border: `${isMain ? 4 : 2}px solid ${color}`,
     pointerEvents: 'none',
     boxSizing: 'border-box'
   };
-}
-
-function birdReviewStatus(bird, doc) {
-  const fromBird = bird?.review?.status;
-  if (fromBird === 'confirmed_pigeon' || fromBird === 'no_pigeon' || fromBird === 'too_far') {
-    return fromBird;
-  }
-  if (bird?.role === 'main') {
-    const cs = doc?.classification_status;
-    if (cs === 'confirmed_pigeon' || cs === 'no_pigeon' || cs === 'too_far') return cs;
-  }
-  return null;
 }
 
 function birdBoxForOverlay(bird, detection) {
@@ -496,24 +499,24 @@ function BirdsReviewPanel({ detection, onUpdated, savingBirdId, setSavingBirdId,
     return String(a.bird_id || '').localeCompare(String(b.bird_id || ''));
   });
 
-  const setStatus = async (birdId, status) => {
+  const setStatus = async (birdId, status, tooFar = false) => {
     if (!detection?._id || !birdId) return;
     setSavingBirdId(birdId);
     try {
       const response = await axios.patch(`/api/cv/detections/${detection._id}/bird-review`, {
         birdId,
-        status
+        status,
+        tooFar: status === 'confirmed_pigeon' && tooFar === true
       });
       if (response.data?.detection) onUpdated(response.data.detection);
-      toast.success(
-        status === 'confirmed_pigeon'
-          ? 'Als Taube gespeichert'
-          : status === 'no_pigeon'
-            ? 'Als keine Taube gespeichert'
-            : status === 'too_far'
-              ? 'Als zu weit gespeichert'
-              : 'Review zurückgesetzt'
-      );
+      const toastByStatus = {
+        confirmed_pigeon: tooFar ? 'Taube bestätigt (zu weit)' : 'Taube bestätigt',
+        confirmed_chip: 'Chip bestätigt',
+        rejected: 'Abgelehnt'
+      };
+      if (status == null) toast.info('Review zurückgesetzt');
+      else if (toastByStatus[status]) toast.success(toastByStatus[status]);
+      else toast.success('Gespeichert');
     } catch (err) {
       toast.error(err.response?.data?.error || 'Speichern fehlgeschlagen');
     } finally {
@@ -563,8 +566,10 @@ function BirdsReviewPanel({ detection, onUpdated, savingBirdId, setSavingBirdId,
             const pct = birdOverlayPercents(bbox, detection);
             if (!pct) return null;
             const status = birdReviewStatus(bird, detection);
+            const tooFar = bird.tooFar === true;
+            const className = birdClassOf(bird, detection);
             const isMain = bird.role === 'main';
-            const color = reviewColor(status);
+            const color = reviewColor(status, tooFar, className);
             return (
               <Box
                 key={`bird-overlay-${bird.bird_id}`}
@@ -610,9 +615,16 @@ function BirdsReviewPanel({ detection, onUpdated, savingBirdId, setSavingBirdId,
         {sorted.map((bird, index) => {
           const n = index + 1;
           const status = birdReviewStatus(bird, detection);
+          const tooFar = bird.tooFar === true;
+          const className = birdClassOf(bird, detection);
+          const normalized = normalizeReviewStatus(status);
           const isMain = bird.role === 'main';
+          const confirmedPigeon = status === 'confirmed_pigeon' || (status === 'confirmed' && !isCatClass(className));
+          const confirmedChip = status === 'confirmed_chip';
+          const rejected =
+            status === 'no_pigeon' || status === 'no_chip' || status === 'rejected';
           const busy = savingBirdId === bird.bird_id;
-          const color = reviewColor(status);
+          const color = reviewColor(status, tooFar, className);
           return (
             <Grid item xs={12} md={6} key={bird.bird_id}>
               <Paper variant="outlined" sx={{ p: 2, borderColor: color, borderWidth: isMain ? 2 : 1 }}>
@@ -641,18 +653,25 @@ function BirdsReviewPanel({ detection, onUpdated, savingBirdId, setSavingBirdId,
                   />
                   <Typography variant="body2" color="text.secondary">
                     {bird.bird_id}
+                    {isYoloChipBird(bird) && (
+                      <Typography component="span" variant="caption" color="text.secondary" sx={{ ml: 0.75 }}>
+                        · YOLO26m
+                      </Typography>
+                    )}
                   </Typography>
                   <Chip
                     size="small"
-                    label={reviewLabel(status)}
+                    label={reviewLabelForBird(bird, detection, status, tooFar)}
                     sx={{
-                      bgcolor: status === 'confirmed_pigeon'
-                        ? 'rgba(0,230,118,0.15)'
-                        : status === 'no_pigeon'
-                          ? 'rgba(255,23,68,0.12)'
-                          : status === 'too_far'
-                            ? 'rgba(156,39,176,0.12)'
-                            : undefined,
+                      bgcolor: tooFar
+                        ? 'rgba(156,39,176,0.12)'
+                        : confirmedPigeon && !tooFar
+                          ? 'rgba(0,230,118,0.15)'
+                          : confirmedChip
+                            ? 'rgba(2,119,189,0.15)'
+                            : normalized === 'rejected' || rejected
+                              ? 'rgba(255,23,68,0.12)'
+                              : undefined,
                       borderColor: color
                     }}
                     variant="outlined"
@@ -663,10 +682,28 @@ function BirdsReviewPanel({ detection, onUpdated, savingBirdId, setSavingBirdId,
                     BBox {Math.round(bird.bbox.x)},{Math.round(bird.bbox.y)} · {Math.round(bird.bbox.width)}×{Math.round(bird.bbox.height)}
                   </Typography>
                 )}
+                {!isYoloChipBird(bird) && (() => {
+                  let yoloConf = bird.yoloCatConfidence;
+                  if (yoloConf == null && detection?.model_runs) {
+                    const run = detection.model_runs.find((r) => r && r.run_id === 'yolo26m-cloud');
+                    const box = (run?.boxes || []).find(
+                      (b) => b && b.bird_id === bird.bird_id && isCatClass(b.class)
+                    );
+                    if (box) yoloConf = box.confidence;
+                  }
+                  const pct = Number(yoloConf);
+                  if (!Number.isFinite(pct)) return null;
+                  const display = pct <= 1 ? (pct * 100).toFixed(1) : pct.toFixed(1);
+                  return (
+                    <Typography variant="caption" color="info.main" display="block" sx={{ mb: 1 }}>
+                      YOLO26m an gleicher Stelle: cat {display}% (Tab Modelle)
+                    </Typography>
+                  );
+                })()}
                 <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
                   <Button
                     size="small"
-                    variant={status === 'confirmed_pigeon' ? 'contained' : 'outlined'}
+                    variant={confirmedPigeon && !tooFar ? 'contained' : 'outlined'}
                     color="success"
                     disabled={busy}
                     startIcon={<FavoriteIcon />}
@@ -676,27 +713,27 @@ function BirdsReviewPanel({ detection, onUpdated, savingBirdId, setSavingBirdId,
                   </Button>
                   <Button
                     size="small"
-                    variant={status === 'no_pigeon' ? 'contained' : 'outlined'}
+                    variant={confirmedChip ? 'contained' : 'outlined'}
+                    color="info"
+                    disabled={busy}
+                    startIcon={<FavoriteIcon />}
+                    onClick={() => setStatus(bird.bird_id, 'confirmed_chip')}
+                  >
+                    Chip
+                  </Button>
+                  <Button
+                    size="small"
+                    variant={rejected ? 'contained' : 'outlined'}
                     color="error"
                     disabled={busy}
                     startIcon={<CancelIcon />}
-                    onClick={() => setStatus(bird.bird_id, 'no_pigeon')}
+                    onClick={() => setStatus(bird.bird_id, 'rejected')}
                   >
-                    Keine Taube
+                    Ablehnen
                   </Button>
                   <Button
                     size="small"
-                    variant={status === 'too_far' ? 'contained' : 'outlined'}
-                    color="secondary"
-                    disabled={busy}
-                    startIcon={<ZoomOutMapIcon />}
-                    onClick={() => setStatus(bird.bird_id, 'too_far')}
-                  >
-                    Zu weit
-                  </Button>
-                  <Button
-                    size="small"
-                    variant={status == null ? 'contained' : 'outlined'}
+                    variant={normalized == null ? 'contained' : 'outlined'}
                     disabled={busy}
                     onClick={() => setStatus(bird.bird_id, null)}
                   >
@@ -713,131 +750,247 @@ function BirdsReviewPanel({ detection, onUpdated, savingBirdId, setSavingBirdId,
   );
 }
 
-function ModelRunOverlayCard({ detection, run, color, onOpenImage }) {
-  const preferZoomed = run?.image === 'zoomed_image' && detection?.zoomed_image?.url;
-  const imgSrc = preferZoomed
-    ? detection.zoomed_image.url
-    : (detection?.image?.url || detection?.zoomed_image?.url);
-  const size = preferZoomed
-    ? detection?.image_info?.zoomed_size
-    : detection?.image_info?.original_size;
-  const boxes = Array.isArray(run?.boxes) ? run.boxes : [];
-  const modelName = run?.model?.name || run?.run_id || 'Modell';
-  const imgW = size?.width || 1;
-  const imgH = size?.height || 1;
+/** Übersicht: bei ESP-Live Vogel statt irreführendem cat in detections[]. */
+function overviewObjectChips(doc, det) {
+  const storedClass = det?.class || 'bird';
+  const confNum = Number(det?.confidence);
+  const storedPct = Number.isFinite(confNum) ? (confNum <= 1 ? confNum * 100 : confNum) : null;
+  const authority = doc?.detection_authority;
+  const esp = espParallelBird(doc);
+  if (
+    authority === 'esp'
+    && esp
+    && String(esp.class || '').toLowerCase() === 'bird'
+    && isCatClass(storedClass)
+  ) {
+    const ec = Number(esp.confidence);
+    const espPct = Number.isFinite(ec) ? (ec <= 1 ? ec * 100 : ec) : storedPct;
+    return {
+      classLabel: 'bird',
+      confLabel: espPct != null ? `${espPct.toFixed(1)}%` : '—',
+      targetLabel: 'Ziel'
+    };
+  }
+  return {
+    classLabel: storedClass,
+    confLabel: storedPct != null ? `${storedPct.toFixed(1)}%` : '—',
+    targetLabel: isCatClass(storedClass) ? 'Ziel (Chip)' : 'Zielvogel'
+  };
+}
+
+/** YOLO chip birds live in birds[], not detections[] — still show on Übersicht. */
+function overviewYoloChipBirds(doc) {
+  return (doc?.birds || []).filter((bird) => bird && bird.bbox && isYoloChipBird(bird));
+}
+
+function overviewBirdObjectChips(bird) {
+  const conf = Number(bird?.confidence);
+  const pct = Number.isFinite(conf) ? (conf <= 1 ? conf * 100 : conf) : null;
+  return {
+    classLabel: 'cat',
+    confLabel: pct != null ? `${pct.toFixed(1)}%` : '—',
+    targetLabel: 'YOLO26m Chip'
+  };
+}
+
+function overviewBirdBboxOnOriginal(bird, doc) {
+  const pct = birdOverlayPercents(bird.bbox, doc);
+  if (!pct) return null;
+  return pct;
+}
+
+function overviewBirdBboxOnZoomed(bird, doc) {
+  const bbox = bird.bbox;
+  if (!bbox || !doc?.image_info?.zoomed_size) return null;
+  const imgWidth = doc.image_info.zoomed_size.width || 1;
+  const imgHeight = doc.image_info.zoomed_size.height || 1;
+  return {
+    left: ((bbox.x || 0) / imgWidth) * 100,
+    top: ((bbox.y || 0) / imgHeight) * 100,
+    width: ((bbox.width || 0) / imgWidth) * 100,
+    height: ((bbox.height || 0) / imgHeight) * 100
+  };
+}
+
+/** Modelle tab: pick a still, then see every model pass on that frame. */
+function ModelsTabPanel({ detection, onOpenImage }) {
+  const imageOptions = useMemo(() => buildDetectionImageOptions(detection), [detection]);
+  const [imageKey, setImageKey] = useState('');
+
+  useEffect(() => {
+    if (!imageOptions.length) {
+      setImageKey('');
+      return;
+    }
+    const preferred =
+      imageOptions.find((o) => o.inferenceFrame)
+      || imageOptions.find((o) => modelLayersForImage(detection, o.key, o.size).length)
+      || imageOptions[0];
+    setImageKey(preferred.key);
+  }, [detection?._id, imageOptions, detection]);
+
+  const selected = imageOptions.find((o) => o.key === imageKey) || imageOptions[0];
+  const layers = useMemo(
+    () => (selected ? modelLayersForImage(detection, selected.key, selected.size) : []),
+    [detection, selected]
+  );
+
   const mainBirdId =
     detection?.birds?.find((b) => b?.role === 'main')?.bird_id
     || detection?.target_bird?.bird_id
     || null;
-  const MAIN_BIRD_COLOR = '#00e676';
-
-  const confLabel = (box) => {
-    if (box?.confidence == null) return '';
-    const conf = Number(box.confidence);
-    if (!Number.isFinite(conf)) return '';
-    return ` ${(conf <= 1 ? conf * 100 : conf).toFixed(0)}%`;
-  };
-
   const isMainBox = (box) => {
     if (mainBirdId && box?.bird_id && box.bird_id === mainBirdId) return true;
-    if (!mainBirdId && box?.is_target_bird) return true;
-    return false;
+    return Boolean(box?.is_target_bird);
   };
 
+  if (!imageOptions.length) {
+    return (
+      <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
+        Keine Bilder für diese Erkennung.
+      </Typography>
+    );
+  }
+
+  const imgW = selected?.size?.width || 1;
+  const imgH = selected?.size?.height || 1;
+
   return (
-    <Card sx={{ mb: 2 }}>
-      <CardContent>
-        <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, mb: 1 }}>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-            {modelName}
-          </Typography>
-          <Chip size="small" label={run.kind || 'replay'} variant="outlined" />
-          <Chip size="small" label={`${boxes.length} Box(en)`} />
-          {run.at && (
-            <Typography variant="caption" color="text.secondary">
-              {new Date(run.at).toLocaleString()}
-            </Typography>
-          )}
-        </Box>
-        {!imgSrc ? (
-          <Typography variant="body2" color="text.secondary">
-            Kein Bild für diesen Lauf vorhanden.
-          </Typography>
-        ) : (
-          <ExpandableImageFrame
-            src={imgSrc}
-            alt={modelName}
-            title={modelName}
-            onOpen={onOpenImage}
-            sx={{
-              display: 'inline-block',
-              maxWidth: '100%',
-              border: '1px solid #e0e0e0',
-              borderRadius: 1,
-              overflow: 'hidden',
-              backgroundColor: '#000',
-              lineHeight: 0
-            }}
-            imgSx={{ display: 'block', maxWidth: '100%', height: 'auto' }}
-          >
-            {size && boxes.map((box, idx) => {
+    <Box>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+        Bild wählen — darunter alle gespeicherten Modell-Läufe auf genau diesem Still (Live, P4 parallel, Replay, Scan-YOLO).
+      </Typography>
+      <FormControl fullWidth size="small" sx={{ mb: 2 }}>
+        <Select
+          value={selected?.key || ''}
+          onChange={(e) => setImageKey(e.target.value)}
+          displayEmpty
+        >
+          {imageOptions.map((opt) => {
+            const layerCount = modelLayersForImage(detection, opt.key, opt.size).length;
+            return (
+              <MenuItem key={opt.key} value={opt.key}>
+                {opt.label}
+                {layerCount > 0 ? ` · ${layerCount} Modell(e)` : ' · (kein Modell gespeichert)'}
+              </MenuItem>
+            );
+          })}
+        </Select>
+      </FormControl>
+
+      {selected?.src && (
+        <ExpandableImageFrame
+          src={selected.src}
+          alt={selected.label}
+          title={selected.label}
+          onOpen={onOpenImage}
+          sx={{
+            display: 'inline-block',
+            maxWidth: '50%',
+            border: '1px solid #e0e0e0',
+            borderRadius: 1,
+            overflow: 'hidden',
+            backgroundColor: '#000',
+            lineHeight: 0,
+            mb: 2
+          }}
+          imgSx={{ display: 'block', maxWidth: '100%', width: '100%', height: 'auto' }}
+        >
+          {selected.size && layers.map((layer, layerIdx) => {
+            const color = MODEL_RUN_BOX_COLORS[layerIdx % MODEL_RUN_BOX_COLORS.length];
+            return layer.boxes.map((box, boxIdx) => {
               const b = box?.bbox;
               if (!b || b.x == null || b.y == null) return null;
               const main = isMainBox(box);
-              const boxColor = main ? MAIN_BIRD_COLOR : color;
+              const boxColor = main ? '#00e676' : color;
               return (
                 <Box
-                  key={`${run.run_id}-box-${idx}`}
+                  key={`${layer.layerId}-${boxIdx}`}
                   sx={{
                     position: 'absolute',
                     left: `${(b.x / imgW) * 100}%`,
                     top: `${(b.y / imgH) * 100}%`,
                     width: `${((b.width || 0) / imgW) * 100}%`,
                     height: `${((b.height || 0) / imgH) * 100}%`,
-                    border: `2px solid ${boxColor}`,
+                    border: `${main ? 3 : 2}px solid ${boxColor}`,
                     pointerEvents: 'none',
                     boxSizing: 'border-box'
                   }}
-                  title={`${main ? 'Main · ' : ''}${box.class || 'bird'}${confLabel(box)}`}
+                  title={`${layer.modelName}: ${formatModelBoxLabel(layer, box, detection)}`}
                 />
               );
-            })}
-          </ExpandableImageFrame>
-        )}
-        {boxes.length > 0 && (
-          <Box sx={{ mt: 1.5, display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
-            {boxes.map((box, idx) => {
-              const main = isMainBox(box);
-              const boxColor = main ? MAIN_BIRD_COLOR : color;
-              return (
-                <Chip
-                  key={`${run.run_id}-chip-${idx}`}
-                  size="small"
-                  sx={{
-                    borderColor: boxColor,
-                    ...(main
-                      ? {
-                          backgroundColor: 'rgba(0, 230, 118, 0.2)',
-                          color: '#1b5e20',
-                          fontWeight: 600,
-                          border: `1px solid ${MAIN_BIRD_COLOR}`
-                        }
-                      : {})
-                  }}
-                  variant="outlined"
-                  label={`${main ? 'Main · ' : ''}${box.class || 'bird'}${confLabel(box)}`}
-                />
-              );
-            })}
-          </Box>
-        )}
-      </CardContent>
-    </Card>
+            });
+          })}
+        </ExpandableImageFrame>
+      )}
+
+      {layers.length === 0 ? (
+        <Typography variant="body2" color="text.secondary">
+          Für dieses Bild sind keine Modell-Ergebnisse in der Datenbank (z. B. Scan-Still ohne YOLO, oder Vor-Schuss-Foto).
+          Offline-Batch-Katzen (YOLO26m) erscheinen als Lauf „yolo26m-cloud“, sofern importiert.
+        </Typography>
+      ) : (
+        layers.map((layer, layerIdx) => {
+          const color = MODEL_RUN_BOX_COLORS[layerIdx % MODEL_RUN_BOX_COLORS.length];
+          return (
+            <Card key={layer.layerId} sx={{ mb: 1.5 }} variant="outlined">
+              <CardContent sx={{ py: 1.5, '&:last-child': { pb: 1.5 } }}>
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, mb: 1 }}>
+                  <Box
+                    sx={{
+                      width: 14,
+                      height: 14,
+                      borderRadius: 0.5,
+                      bgcolor: color,
+                      border: '1px solid rgba(0,0,0,0.2)'
+                    }}
+                  />
+                  <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                    {layer.modelName}
+                  </Typography>
+                  <Chip size="small" label={layer.role} variant="outlined" />
+                  {layer.kind && (
+                    <Chip size="small" label={layer.kind} />
+                  )}
+                </Box>
+                {layer.boxes.length === 0 ? (
+                  <Typography variant="body2" color="text.secondary">
+                    Keine Boxen.
+                  </Typography>
+                ) : (
+                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, alignItems: 'flex-start' }}>
+                    <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center' }}>
+                      {layer.boxes.map((box, boxIdx) => {
+                        const parts = modelBoxChipParts(layer, box, detection);
+                        return (
+                          <Chip
+                            key={`${layer.layerId}-c-${boxIdx}`}
+                            size="small"
+                            variant="outlined"
+                            sx={{ borderColor: color }}
+                            label={parts.single}
+                          />
+                        );
+                      })}
+                    </Box>
+                    {layer.boxes.some((box) => espdetShowsMislabeledCat(layer, box, detection)) && (
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        P4 meldet nur Vogel; „cat“ in der DB kommt von YOLO-Markierung — kein Chip-Urteil.
+                      </Typography>
+                    )}
+                  </Box>
+                )}
+              </CardContent>
+            </Card>
+          );
+        })
+      )}
+    </Box>
   );
 }
 
 /**
- * Detail dialog „Erkennungs-Bilder“ (Übersicht / Vögel / Kameras / Modelle).
+ * Detail dialog „Erkennungs-Bilder“ (Übersicht / Erkennungen / Kameras / Modelle).
  * Loads the full detection via GET /api/cv/detections/:id.
  */
 function DetectionDetailDialog({ open, detectionId, neighborIds, onClose, onDeleted, onUpdated }) {
@@ -1103,7 +1256,7 @@ function DetectionDetailDialog({ open, detectionId, neighborIds, onClose, onDele
             {(() => {
               const companions = buildCompanionPhotoGroups(selectedDetection);
               const cameraCount = companions.masterPhotos.length + companions.slavePhotos.length;
-              const modelRuns = getModelRunsForTab(selectedDetection);
+              const modelImageCount = countModelTabImages(selectedDetection);
               const birdCount = Array.isArray(selectedDetection.birds) ? selectedDetection.birds.length : 0;
               return (
                 <Tabs
@@ -1112,9 +1265,9 @@ function DetectionDetailDialog({ open, detectionId, neighborIds, onClose, onDele
                   sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}
                 >
                   <Tab label="Übersicht" />
-                  <Tab label={birdCount > 0 ? `Vögel (${birdCount})` : 'Vögel'} />
+                  <Tab label={birdCount > 0 ? `Erkennungen (${birdCount})` : 'Erkennungen'} />
                   <Tab label={cameraCount > 0 ? `Kameras (${cameraCount})` : 'Kameras'} />
-                  <Tab label={modelRuns.length > 0 ? `Modelle (${modelRuns.length})` : 'Modelle'} />
+                  <Tab label={modelImageCount > 0 ? `Modelle (${modelImageCount})` : 'Modelle'} />
                 </Tabs>
               );
             })()}
@@ -1168,9 +1321,9 @@ function DetectionDetailDialog({ open, detectionId, neighborIds, onClose, onDele
                         height: 'auto'
                       }}
                     >
-                      {selectedDetection.image_info?.original_size &&
-                        Array.isArray(selectedDetection.detections) &&
-                        selectedDetection.detections.map((detection, index) => {
+                      {selectedDetection.image_info?.original_size && (
+                        <>
+                        {Array.isArray(selectedDetection.detections) && selectedDetection.detections.map((detection, index) => {
                           if (!detection.bbox) return null;
 
                           const { x, y, width, height } = detection.bbox;
@@ -1210,6 +1363,28 @@ function DetectionDetailDialog({ open, detectionId, neighborIds, onClose, onDele
                             />
                           );
                         })}
+                        {overviewYoloChipBirds(selectedDetection).map((bird) => {
+                          const pct = overviewBirdBboxOnOriginal(bird, selectedDetection);
+                          if (!pct) return null;
+                          return (
+                            <Box
+                              key={`orig-yolo-${bird.bird_id}`}
+                              sx={{
+                                position: 'absolute',
+                                left: `${pct.left}%`,
+                                top: `${pct.top}%`,
+                                width: `${pct.width}%`,
+                                height: `${pct.height}%`,
+                                ...getOverviewDetectionBoxStyle(selectedDetection, {
+                                  bird_id: bird.bird_id,
+                                  class: 'cat'
+                                })
+                              }}
+                            />
+                          );
+                        })}
+                        </>
+                      )}
                     </ExpandableImageFrame>
                   </Box>
                 )}
@@ -1515,9 +1690,11 @@ function DetectionDetailDialog({ open, detectionId, neighborIds, onClose, onDele
                         gap: 1
                       }}
                     >
-                      {selectedDetection.detections?.map((detection, index) => (
+                      {selectedDetection.detections?.map((detection, index) => {
+                        const chips = overviewObjectChips(selectedDetection, detection);
+                        return (
                         <Card
-                          key={index}
+                          key={`det-${index}`}
                           variant="outlined"
                           sx={{
                             p: 1.25,
@@ -1527,15 +1704,15 @@ function DetectionDetailDialog({ open, detectionId, neighborIds, onClose, onDele
                           }}
                         >
                           <Box display="flex" alignItems="center" gap={1} flexWrap="wrap" sx={{ mb: 0.5 }}>
-                            <Chip label={`${detection.class}`} size="small" color="primary" />
+                            <Chip label={chips.classLabel} size="small" color="primary" />
                             <Chip
-                              label={`${(detection.confidence * 100).toFixed(1)}%`}
+                              label={chips.confLabel}
                               size="small"
                               color="success"
                               variant="outlined"
                             />
                             {detection.is_target_bird && (
-                              <Chip label="Zielvogel" size="small" color="primary" />
+                              <Chip label={chips.targetLabel} size="small" color="primary" />
                             )}
                             {detection.size_category && (
                               <Chip label={detection.size_category} size="small" variant="outlined" />
@@ -1559,7 +1736,27 @@ function DetectionDetailDialog({ open, detectionId, neighborIds, onClose, onDele
                             </Typography>
                           )}
                         </Card>
-                      ))}
+                        );
+                      })}
+                      {overviewYoloChipBirds(selectedDetection).map((bird) => {
+                        const chips = overviewBirdObjectChips(bird);
+                        const bbox = bird.bbox;
+                        return (
+                          <Card key={`yolo-${bird.bird_id}`} variant="outlined" sx={{ p: 1.25, flexShrink: 0 }}>
+                            <Box display="flex" alignItems="center" gap={1} flexWrap="wrap" sx={{ mb: 0.5 }}>
+                              <Chip label={chips.classLabel} size="small" color="info" />
+                              <Chip label={chips.confLabel} size="small" color="success" variant="outlined" />
+                              <Chip label={chips.targetLabel} size="small" color="info" variant="outlined" />
+                              <Chip label={bird.bird_id} size="small" variant="outlined" />
+                            </Box>
+                            {bbox && (
+                              <Typography variant="caption" color="text.secondary" display="block" sx={{ lineHeight: 1.3 }}>
+                                BBox: {bbox.x},{bbox.y} · {bbox.width}×{bbox.height} px
+                              </Typography>
+                            )}
+                          </Card>
+                        );
+                      })}
                     </Box>
                   </Box>
                 </CardContent>
@@ -1608,9 +1805,9 @@ function DetectionDetailDialog({ open, detectionId, neighborIds, onClose, onDele
                         verticalAlign: 'middle'
                       }}
                     >
-                      {selectedDetection.image_info?.zoomed_size &&
-                        Array.isArray(selectedDetection.detections) &&
-                        selectedDetection.detections.map((detection, index) => {
+                      {selectedDetection.image_info?.zoomed_size && (
+                        <>
+                        {Array.isArray(selectedDetection.detections) && selectedDetection.detections.map((detection, index) => {
                           if (!detection.position) return null;
 
                           const { center_x, center_y, width, height } = detection.position;
@@ -1642,6 +1839,28 @@ function DetectionDetailDialog({ open, detectionId, neighborIds, onClose, onDele
                             />
                           );
                         })}
+                        {overviewYoloChipBirds(selectedDetection).map((bird) => {
+                          const pct = overviewBirdBboxOnZoomed(bird, selectedDetection);
+                          if (!pct) return null;
+                          return (
+                            <Box
+                              key={`zoom-yolo-${bird.bird_id}`}
+                              sx={{
+                                position: 'absolute',
+                                left: `${pct.left}%`,
+                                top: `${pct.top}%`,
+                                width: `${pct.width}%`,
+                                height: `${pct.height}%`,
+                                ...getOverviewDetectionBoxStyle(selectedDetection, {
+                                  bird_id: bird.bird_id,
+                                  class: 'cat'
+                                })
+                              }}
+                            />
+                          );
+                        })}
+                        </>
+                      )}
                     </ExpandableImageFrame>
                     </Box>
                     {selectedDetection.image_info?.zoomed_size && (
@@ -1729,32 +1948,9 @@ function DetectionDetailDialog({ open, detectionId, neighborIds, onClose, onDele
               );
             })()}
 
-            {detailTab === 3 && (() => {
-              const modelRuns = getModelRunsForTab(selectedDetection);
-              if (!modelRuns.length) {
-                return (
-                  <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
-                    Noch keine Modell-Läufe für diese Erkennung.
-                  </Typography>
-                );
-              }
-              return (
-                <Box>
-                  <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                    Live- und Replay-Läufe mit Boxen auf dem jeweiligen Bild.
-                  </Typography>
-                  {modelRuns.map((run, idx) => (
-                    <ModelRunOverlayCard
-                      key={run.run_id || `run-${idx}`}
-                      detection={selectedDetection}
-                      run={run}
-                      color={MODEL_RUN_BOX_COLORS[idx % MODEL_RUN_BOX_COLORS.length]}
-                      onOpenImage={openImageLightbox}
-                    />
-                  ))}
-                </Box>
-              );
-            })()}
+            {detailTab === 3 && (
+              <ModelsTabPanel detection={selectedDetection} onOpenImage={openImageLightbox} />
+            )}
           </Box>
         )}
       </DialogContent>

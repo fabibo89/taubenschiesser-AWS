@@ -15,12 +15,11 @@ import {
   Button,
   Tooltip,
   FormControlLabel,
-  Switch
+  Switch,
+  ToggleButton,
+  ToggleButtonGroup
 } from '@mui/material';
 import {
-  Favorite as FavoriteIcon,
-  Close as CloseIcon,
-  Delete as DeleteIcon,
   ArrowBack as ArrowBackIcon,
   ArrowForward as ArrowForwardIcon,
   WaterDrop as WaterDropIcon,
@@ -29,12 +28,44 @@ import {
   Flare as FlareIcon,
   Block as BlockIcon,
   Visibility as VisibilityIcon,
-  VisibilityOff as VisibilityOffIcon,
-  Undo as UndoIcon
+  VisibilityOff as VisibilityOffIcon
 } from '@mui/icons-material';
+import { Bird, Squirrel, X, Trash2, Undo2 } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'react-toastify';
 import { detectionSourceLabels } from '../utils/detectionSources';
+import { docClassOf, isCatClass } from '../utils/reviewStatus';
+
+const TINDER_MODE_STORAGE_KEY = 'taubenTinder.reviewMode';
+const TINDER_ACTION_ICON_PX = 28;
+const TINDER_SWIPE_ICON_PX = 80;
+
+/** lucide-react — gleiche Familie für Vogel, Eichhörnchen, Ablehnen, Löschen, Undo. */
+function TinderLucideIcon({ icon: Icon, size = TINDER_ACTION_ICON_PX, color = 'currentColor' }) {
+  return <Icon size={size} strokeWidth={2} color={color} aria-hidden />;
+}
+
+function readStoredReviewMode() {
+  try {
+    const value = localStorage.getItem(TINDER_MODE_STORAGE_KEY);
+    return value === 'chip' ? 'chip' : 'pigeon';
+  } catch {
+    return 'pigeon';
+  }
+}
+
+function proposalOf(detection) {
+  const targetClass = String(detection?.target_bird?.class || '').toLowerCase();
+  const classes = (detection?.detections || []).map((det) => String(det?.class || '').toLowerCase());
+  const names = [targetClass, ...classes];
+  if (names.some((name) => name === 'cat' || name === 'katze')) {
+    return { label: 'potenzielle Katze', kind: 'chip' };
+  }
+  if (names.some((name) => name === 'bird' || name === 'vogel' || name === 'taube')) {
+    return { label: 'potenzielle Taube', kind: 'pigeon' };
+  }
+  return null;
+}
 
 function DetectionSourceChips({ detection }) {
   const labels = detectionSourceLabels(detection);
@@ -324,8 +355,29 @@ const TaubenTinder = () => {
   /** Last classify action that can be undone (delete cannot). */
   const [lastUndo, setLastUndo] = useState(null);
   const [undoBusy, setUndoBusy] = useState(false);
+  const [reviewMode, setReviewMode] = useState(readStoredReviewMode);
+  const [queueTotals, setQueueTotals] = useState({ pigeon: null, chip: null });
+  const reviewModeRef = useRef(readStoredReviewMode());
+  reviewModeRef.current = reviewMode;
+
+  const changeReviewMode = useCallback((mode) => {
+    const next = mode === 'chip' ? 'chip' : 'pigeon';
+    setReviewMode(next);
+    reviewModeRef.current = next;
+    try {
+      localStorage.setItem(TINDER_MODE_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
+  const changeReviewModeRef = useRef(changeReviewMode);
+  changeReviewModeRef.current = changeReviewMode;
   const imageByDetectionIdRef = useRef({});
   imageByDetectionIdRef.current = imageByDetectionId;
+  const detectionsRef = useRef([]);
+  const currentIndexRef = useRef(0);
+  detectionsRef.current = detections;
+  currentIndexRef.current = currentIndex;
 
   const cardRef = useRef(null);
   const touchStartRef = useRef(null);
@@ -340,7 +392,7 @@ const TaubenTinder = () => {
 
   useEffect(() => {
     fetchUnclassifiedDetections();
-  }, []);
+  }, [reviewMode]);
 
   const loadImageForDetection = useCallback(async (id) => {
     const idStr = typeof id === 'string' ? id : id?.toString?.();
@@ -440,7 +492,11 @@ const TaubenTinder = () => {
     return () => window.removeEventListener('resize', updateRenderedImageSize);
   }, [updateRenderedImageSize]);
 
-  const fetchUnclassifiedDetections = async ({ appendSession = false, previousBatchSize = 0 } = {}) => {
+  const fetchUnclassifiedDetections = async ({
+    appendSession = false,
+    previousBatchSize = 0,
+    excludeIds = []
+  } = {}) => {
     try {
       setLoading(true);
       setImageByDetectionId({});
@@ -449,10 +505,28 @@ const TaubenTinder = () => {
       } else if (!appendSession) {
         setSessionBase(0);
       }
-      const response = await axios.get('/api/cv/detections/unclassified?limit=50');
-      setDetections(response.data.detections);
-      setTotalUnclassified(response.data.total ?? response.data.detections.length);
+      const mode = reviewModeRef.current;
+      const exclude = new Set((excludeIds || []).map((id) => String(id)));
+      const [response, otherModeRes] = await Promise.all([
+        axios.get(`/api/cv/detections/unclassified?limit=50&mode=${mode}`),
+        axios.get(`/api/cv/detections/unclassified?limit=1&mode=${mode === 'chip' ? 'pigeon' : 'chip'}`)
+      ]);
+      let list = response.data.detections || [];
+      if (exclude.size) {
+        list = list.filter((d) => d && !exclude.has(String(d._id)));
+      }
+      setDetections(list);
+      const apiTotal = response.data.total ?? response.data.detections?.length ?? 0;
+      const total = exclude.size ? Math.max(0, apiTotal - exclude.size) : apiTotal;
+      const otherTotal = otherModeRes.data.total ?? otherModeRes.data.detections?.length ?? 0;
+      setTotalUnclassified(total);
+      setQueueTotals(mode === 'chip'
+        ? { chip: total, pigeon: otherTotal }
+        : { pigeon: total, chip: otherTotal });
       setCurrentIndex(0);
+      if (list.length === 0) {
+        setSessionBase(0);
+      }
     } catch (error) {
       console.error('Error fetching detections:', error);
       toast.error('Fehler beim Laden der Erkennungen');
@@ -473,22 +547,22 @@ const TaubenTinder = () => {
       setLastUndo(null);
       toast.error('Erkennung gelöscht');
     } else {
-      const actionMap = {
-        'confirm_pigeon': 'confirm_pigeon',
-        'no_pigeon': 'no_pigeon'
-      };
+      const chip = reviewModeRef.current === 'chip' || isCatClass(docClassOf(detection));
+      const classifyAction = action === 'confirm'
+        ? (chip ? 'confirm_chip' : 'confirm_pigeon')
+        : (chip ? 'no_chip' : 'no_pigeon');
       await axios.patch(`/api/cv/detections/${detection._id}/classify`, {
-        action: actionMap[action]
+        action: classifyAction
       });
       setLastUndo({
         detection,
         action,
         imageData: imageData && imageData !== 'loading' ? imageData : undefined
       });
-      if (action === 'confirm_pigeon') {
-        toast.success('Als Taube bestätigt');
+      if (action === 'confirm') {
+        toast.success(chip ? 'Als Chip bestätigt' : 'Als Taube bestätigt');
       } else {
-        toast.warning('Keine Taube');
+        toast.warning(chip ? 'Kein Chip' : 'Keine Taube');
       }
     }
   };
@@ -537,13 +611,34 @@ const TaubenTinder = () => {
   const undoLastRef = useRef(undoLast);
   undoLastRef.current = undoLast;
 
+  const bumpQueueCountsDown = () => {
+    setTotalUnclassified((t) => Math.max(0, (Number(t) || 0) - 1));
+    setQueueTotals((qt) => {
+      const key = reviewModeRef.current === 'chip' ? 'chip' : 'pigeon';
+      return { ...qt, [key]: Math.max(0, (Number(qt[key]) || 0) - 1) };
+    });
+  };
+
   const advanceToNext = async () => {
-    const nextIndex = currentIndex + 1;
-    if (nextIndex >= detections.length) {
-      await fetchUnclassifiedDetections({ appendSession: true, previousBatchSize: detections.length });
-    } else {
-      setCurrentIndex(nextIndex);
+    const idx = currentIndexRef.current;
+    const list = detectionsRef.current;
+    const doneId = list[idx]?._id;
+    const without = list.filter((_, i) => i !== idx);
+
+    bumpQueueCountsDown();
+
+    if (without.length > 0) {
+      setDetections(without);
+      setCurrentIndex(Math.min(idx, without.length - 1));
+      return;
     }
+
+    setDetections([]);
+    setCurrentIndex(0);
+    setSessionBase(0);
+    await fetchUnclassifiedDetections({
+      excludeIds: doneId ? [doneId] : []
+    });
   };
 
   const isPointInImageArea = (clientX, clientY) => {
@@ -601,7 +696,11 @@ const TaubenTinder = () => {
 
   const handleSwipeAction = (action) => {
     if (detections.length === 0 || currentIndex >= detections.length || flyAwayDirection || loadingNext) return;
-    const direction = action === 'delete' ? 'up' : action === 'confirm_pigeon' ? 'right' : 'left';
+    const direction = action === 'delete'
+      ? 'up'
+      : action === 'confirm'
+        ? 'right'
+        : 'left';
     setFlyAwayDirection(direction);
     setSwipeDirection(direction);
     setOffset(getFlyAwayTarget(direction));
@@ -629,12 +728,18 @@ const TaubenTinder = () => {
         return;
       }
 
+      if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        changeReviewModeRef.current(reviewModeRef.current === 'chip' ? 'pigeon' : 'chip');
+        return;
+      }
+
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        handleSwipeActionRef.current('no_pigeon');
+        handleSwipeActionRef.current('reject');
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        handleSwipeActionRef.current('confirm_pigeon');
+        handleSwipeActionRef.current('confirm');
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         handleSwipeActionRef.current('delete');
@@ -652,6 +757,7 @@ const TaubenTinder = () => {
     if (direction === 'right') return { x: w + margin, y: 0 };
     if (direction === 'left') return { x: -(w + margin), y: 0 };
     if (direction === 'up') return { x: 0, y: -(h + margin) };
+    if (direction === 'down') return { x: 0, y: h + margin };
     return { x: 0, y: 0 };
   };
 
@@ -733,12 +839,12 @@ const TaubenTinder = () => {
     let action = null;
     if (committed) {
       if (deltaY < -threshold) action = 'delete';
-      else if (deltaX > threshold) action = 'confirm_pigeon';
-      else if (deltaX < -threshold) action = 'no_pigeon';
+      else if (deltaX > threshold) action = 'confirm';
+      else if (deltaX < -threshold) action = 'reject';
     }
 
     if (committed && action) {
-      const direction = action === 'delete' ? 'up' : action === 'confirm_pigeon' ? 'right' : 'left';
+      const direction = action === 'delete' ? 'up' : action === 'confirm' ? 'right' : 'left';
       setFlyAwayDirection(direction);
       setSwipeDirection(direction);
       setOffset(getFlyAwayTarget(direction));
@@ -806,12 +912,12 @@ const TaubenTinder = () => {
     let action = null;
     if (committed) {
       if (deltaY < -threshold) action = 'delete';
-      else if (deltaX > threshold) action = 'confirm_pigeon';
-      else if (deltaX < -threshold) action = 'no_pigeon';
+      else if (deltaX > threshold) action = 'confirm';
+      else if (deltaX < -threshold) action = 'reject';
     }
 
     if (committed && action) {
-      const direction = action === 'delete' ? 'up' : action === 'confirm_pigeon' ? 'right' : 'left';
+      const direction = action === 'delete' ? 'up' : action === 'confirm' ? 'right' : 'left';
       setFlyAwayDirection(direction);
       setSwipeDirection(direction);
       setOffset(getFlyAwayTarget(direction));
@@ -840,6 +946,57 @@ const TaubenTinder = () => {
     return Math.max(0.3, 1 - dist / 500);
   };
 
+  const formatQueueCount = (n) => (n == null ? '…' : String(n));
+
+  const renderReviewModeToolbar = ({ showBoxSwitch = false, showUndo = false } = {}) => (
+    <Box display="flex" flexWrap="wrap" alignItems="center" gap={1} sx={{ mb: 1 }}>
+      <ToggleButtonGroup
+        exclusive
+        size="small"
+        value={reviewMode}
+        onChange={(_, value) => {
+          if (value) changeReviewMode(value);
+        }}
+        aria-label="Review-Modus Taube oder Chip"
+      >
+        <ToggleButton value="pigeon" sx={{ textTransform: 'none' }}>
+          Taube ({formatQueueCount(queueTotals.pigeon)})
+        </ToggleButton>
+        <ToggleButton value="chip" sx={{ textTransform: 'none' }}>
+          Chip ({formatQueueCount(queueTotals.chip)})
+        </ToggleButton>
+      </ToggleButtonGroup>
+      <Typography variant="caption" color="text.secondary" sx={{ display: { xs: 'none', sm: 'inline' } }}>
+        Taste M umschalten
+      </Typography>
+      {showBoxSwitch && (
+        <FormControlLabel
+          control={(
+            <Switch
+              size="small"
+              checked={showBoxes}
+              onChange={(e) => setShowBoxes(e.target.checked)}
+              color="success"
+            />
+          )}
+          label={showBoxes ? 'Boxen anzeigen' : 'Boxen aus'}
+        />
+      )}
+      {showUndo && (
+        <Button
+          size="small"
+          variant="outlined"
+          startIcon={undoBusy ? <CircularProgress size={14} /> : <TinderLucideIcon icon={Undo2} size={18} />}
+          onClick={undoLast}
+          disabled={!lastUndo || undoBusy || loadingNext || Boolean(flyAwayDirection)}
+          title={lastUndo ? 'Letzte Klassifizierung rückgängig (U / Ctrl+Z)' : 'Nichts zum Rückgängigmachen'}
+        >
+          Undo
+        </Button>
+      )}
+    </Box>
+  );
+
   if (loading) {
     return (
       <Box display="flex" justifyContent="center" alignItems="center" minHeight="60vh">
@@ -849,24 +1006,27 @@ const TaubenTinder = () => {
   }
 
   if (detections.length === 0 || currentIndex >= detections.length) {
+    const otherMode = reviewMode === 'chip' ? 'pigeon' : 'chip';
+    const otherTotal = queueTotals[otherMode];
+    const otherLabel = otherMode === 'chip' ? 'Chip' : 'Taube';
+    const modeLabel = reviewMode === 'chip' ? 'Chip' : 'Taube';
     return (
       <Box>
         <Typography variant="h4" gutterBottom>
           Tauben-Tinder
         </Typography>
+        {renderReviewModeToolbar({ showUndo: Boolean(lastUndo) })}
         <Alert severity="info" sx={{ mb: 2 }}>
-          Keine unklassifizierten Erkennungen vorhanden. Alle Erkennungen wurden bereits klassifiziert!
+          {otherTotal > 0 ? (
+            <>
+              Modus <strong>{modeLabel}</strong>: keine offenen Karten.
+              {' '}
+              Im Modus <strong>{otherLabel}</strong> sind noch {otherTotal} offen — oben umschalten oder Taste <strong>M</strong>.
+            </>
+          ) : (
+            <>Keine offenen Erkennungen in beiden Modi (Taube und Chip).</>
+          )}
         </Alert>
-        {lastUndo && (
-          <Button
-            variant="outlined"
-            startIcon={undoBusy ? <CircularProgress size={16} /> : <UndoIcon />}
-            onClick={undoLast}
-            disabled={undoBusy}
-          >
-            Letzte Entscheidung rückgängig
-          </Button>
-        )}
       </Box>
     );
   }
@@ -960,34 +1120,12 @@ const TaubenTinder = () => {
         Tauben-Tinder
       </Typography>
       <Typography variant="body2" color="text.secondary" gutterBottom sx={{ display: { xs: 'none', sm: 'block' } }}>
-        {displayPosition} / {displayTotal} unklassifiziert — ← Keine Taube ✗ · → Taube ✓ · ↑ Löschen · U / ⌘Z Undo
+        {displayPosition} / {displayTotal} offen ({reviewMode === 'chip' ? 'Chip' : 'Taube'}) — M Modus · ← Ablehnen · → Bestätigen · ↑ Löschen · U / ⌘Z Undo
       </Typography>
       <Typography variant="caption" color="text.secondary" display={{ xs: 'block', sm: 'none' }} sx={{ mb: 0.5 }}>
         {displayPosition}/{displayTotal} — Tippen: Bild/Zoom · Swipe ← ✗ · → ✓ · ↑ Löschen
       </Typography>
-      <Box display="flex" flexWrap="wrap" alignItems="center" gap={1} sx={{ mb: 1 }}>
-        <FormControlLabel
-          control={(
-            <Switch
-              size="small"
-              checked={showBoxes}
-              onChange={(e) => setShowBoxes(e.target.checked)}
-              color="success"
-            />
-          )}
-          label={showBoxes ? 'Boxen anzeigen' : 'Boxen aus'}
-        />
-        <Button
-          size="small"
-          variant="outlined"
-          startIcon={undoBusy ? <CircularProgress size={14} /> : <UndoIcon />}
-          onClick={undoLast}
-          disabled={!lastUndo || undoBusy || loadingNext || Boolean(flyAwayDirection)}
-          title={lastUndo ? 'Letzte Klassifizierung rückgängig (U / Ctrl+Z)' : 'Nichts zum Rückgängigmachen'}
-        >
-          Undo
-        </Button>
-      </Box>
+      {renderReviewModeToolbar({ showBoxSwitch: true, showUndo: true })}
 
       <Box
         sx={{
@@ -1230,6 +1368,7 @@ const TaubenTinder = () => {
                 if (widthPx < 1 || heightPx < 1) return null;
 
                 const isTarget = detection.is_target_bird === true;
+                const isCat = String(detection.class || '').toLowerCase() === 'cat';
 
                 return (
                   <Box
@@ -1240,7 +1379,7 @@ const TaubenTinder = () => {
                       top: `${topPx}px`,
                       width: `${widthPx}px`,
                       height: `${heightPx}px`,
-                      border: isTarget ? '4px solid #00e676' : '3px solid #ff1744',
+                      border: isTarget ? '4px solid #00e676' : isCat ? '3px solid #0277bd' : '3px solid #ff1744',
                       pointerEvents: 'none',
                       boxSizing: 'border-box',
                       zIndex: isTarget ? 2 : 1
@@ -1276,6 +1415,13 @@ const TaubenTinder = () => {
                 color="primary"
               />
               <DetectionSourceChips detection={currentDetection} />
+              {proposalOf(currentDetection) && (
+                <Chip
+                  size="small"
+                  color={proposalOf(currentDetection).kind === 'chip' ? 'info' : 'success'}
+                  label={proposalOf(currentDetection).label}
+                />
+              )}
               <ShootActiveIcons detection={currentDetection} />
               {(nearestAtPosition.before || nearestAtPosition.after) && (
                 <>
@@ -1335,13 +1481,20 @@ const TaubenTinder = () => {
               }}
             >
               {(swipeDirection || flyAwayDirection) === 'right' && (
-                <FavoriteIcon sx={{ fontSize: 80, color: '#4caf50', opacity: 0.8 }} />
+                reviewMode === 'chip' ? (
+                  <TinderLucideIcon icon={Squirrel} size={TINDER_SWIPE_ICON_PX} color="#0288d1" />
+                ) : (
+                  <TinderLucideIcon icon={Bird} size={TINDER_SWIPE_ICON_PX} color="#4caf50" />
+                )
               )}
               {(swipeDirection || flyAwayDirection) === 'left' && (
-                <CloseIcon sx={{ fontSize: 80, color: '#ff9800', opacity: 0.8 }} />
+                <TinderLucideIcon icon={X} size={TINDER_SWIPE_ICON_PX} color="#ff9800" />
               )}
               {(swipeDirection || flyAwayDirection) === 'up' && (
-                <DeleteIcon sx={{ fontSize: 80, color: '#f44336', opacity: 0.8 }} />
+                <TinderLucideIcon icon={Trash2} size={TINDER_SWIPE_ICON_PX} color="#f44336" />
+              )}
+              {(swipeDirection || flyAwayDirection) === 'down' && (
+                <TinderLucideIcon icon={Squirrel} size={TINDER_SWIPE_ICON_PX} color="#0288d1" />
               )}
             </Box>
           )}
@@ -1361,11 +1514,11 @@ const TaubenTinder = () => {
             size="large"
             color="warning"
             disabled={loadingNext || undoBusy}
-            onClick={() => handleSwipeAction('no_pigeon')}
+            onClick={() => handleSwipeAction('reject')}
             sx={{ width: 64, height: 64 }}
-            title="Keine Taube (← / Links swipen)"
+            title={reviewMode === 'chip' ? 'Kein Chip (← / Links swipen)' : 'Keine Taube (← / Links swipen)'}
           >
-            <CloseIcon fontSize="large" />
+            <TinderLucideIcon icon={X} />
           </IconButton>
           <IconButton
             size="large"
@@ -1375,17 +1528,49 @@ const TaubenTinder = () => {
             sx={{ width: 64, height: 64 }}
             title="Löschen (↑ / Hoch swipen)"
           >
-            <DeleteIcon fontSize="large" />
+            <TinderLucideIcon icon={Trash2} />
           </IconButton>
           <IconButton
             size="large"
-            color="success"
+            color={reviewMode === 'chip' ? 'info' : 'success'}
             disabled={loadingNext || undoBusy}
-            onClick={() => handleSwipeAction('confirm_pigeon')}
+            onClick={() => handleSwipeAction('confirm')}
             sx={{ width: 64, height: 64 }}
-            title="Taube bestätigen (→ / Rechts swipen)"
+            title={reviewMode === 'chip' ? 'Chip bestätigen (→ / Rechts swipen)' : 'Taube bestätigen (→ / Rechts swipen)'}
           >
-            <FavoriteIcon fontSize="large" />
+            {reviewMode === 'chip'
+              ? <TinderLucideIcon icon={Squirrel} />
+              : <TinderLucideIcon icon={Bird} />}
+          </IconButton>
+          <IconButton
+            size="large"
+            color={reviewMode === 'chip' ? 'success' : 'info'}
+            disabled={loadingNext || undoBusy || Boolean(flyAwayDirection)}
+            onClick={async () => {
+              const detection = detections[currentIndex];
+              const birdId = detection?.birds?.find((b) => b.role === 'main')?.bird_id
+                || detection?.target_bird?.bird_id;
+              if (!detection?._id || !birdId) {
+                toast.error('Kein Objekt zum Umschalten');
+                return;
+              }
+              const nextClass = reviewMode === 'chip' ? 'bird' : 'cat';
+              try {
+                await axios.patch(`/api/cv/detections/${detection._id}/bird-class`, {
+                  birdId,
+                  class: nextClass
+                });
+                toast.info(nextClass === 'cat' ? 'Als Chip markiert' : 'Als Taube markiert');
+              } catch (err) {
+                toast.error(err.response?.data?.error || 'Klasse konnte nicht geändert werden');
+              }
+            }}
+            sx={{ width: 64, height: 64 }}
+            title={reviewMode === 'chip' ? 'Ist eine Taube (Klasse wechseln)' : 'Ist ein Chip (Klasse wechseln)'}
+          >
+            {reviewMode === 'chip'
+              ? <TinderLucideIcon icon={Bird} />
+              : <TinderLucideIcon icon={Squirrel} />}
           </IconButton>
           <IconButton
             size="large"
@@ -1394,7 +1579,7 @@ const TaubenTinder = () => {
             sx={{ width: 64, height: 64 }}
             title="Rückgängig (U / Ctrl+Z)"
           >
-            <UndoIcon fontSize="large" />
+            <TinderLucideIcon icon={Undo2} />
           </IconButton>
         </Box>
       </Box>

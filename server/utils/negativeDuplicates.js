@@ -1,5 +1,6 @@
 /**
- * Cluster export-negative detections (no_pigeon / too_far, no positive boxes)
+ * Cluster export-negative detections (no_pigeon, no positive boxes).
+ * tooFar pigeons stay confirmed pigeons and are not negatives.
  * - exact: SHA-256 of image bytes (full frame or detection crop)
  * - similar: 64-bit average hash (aHash) via sharp, union-find by Hamming distance
  * - scope image: compare full frame
@@ -14,18 +15,20 @@ const {
   decodeImageBuffer,
   bboxFromBird,
   isNonTrainStatus,
+  isP4FalsePositiveNegative,
   looksNormalized
 } = require('./yoloDataset');
 
 /**
  * Looser than classifyExportDoc (export requires ALL birds reviewed negative).
- * Dup-scan should include doc-level no_pigeon/too_far even if a second bird
+ * Dup-scan should include doc-level no_pigeon even if a second bird
  * is still unclassified — those are exactly the burst duplicates we want.
  */
 function isNegativeDuplicateCandidate(doc) {
   if (!pickImageUrl(doc)) return false;
   if (positiveBoxesFromDoc(doc).length > 0) return false;
   if (isNonTrainStatus(doc?.classification_status)) return true;
+  if (isP4FalsePositiveNegative(doc)) return true;
   const birds = Array.isArray(doc?.birds) ? doc.birds : [];
   return birds.some((bird) => isNonTrainStatus(bird?.review?.status));
 }
@@ -74,13 +77,13 @@ function boxArea(bbox) {
 /** Normalize bird review for overlay: negative statuses vs still open. */
 function birdOverlayStatus(bird) {
   const status = bird?.review?.status;
-  if (isNonTrainStatus(status)) return status;
-  if (status === 'confirmed_pigeon') return 'confirmed_pigeon';
+  if (isNonTrainStatus(status)) return 'rejected';
+  if (status === 'confirmed' || status === 'confirmed_pigeon' || status === 'confirmed_chip') return 'confirmed';
   return 'unreviewed';
 }
 
 /**
- * Boxes for UI overlay / per-box hashing: no_pigeon / too_far AND unreviewed.
+ * Boxes for UI overlay / per-box hashing: no_pigeon and unreviewed.
  * Confirmed pigeons are skipped (those docs are not negative-dup candidates).
  */
 function overlayBirdBoxes(doc) {
@@ -89,7 +92,7 @@ function overlayBirdBoxes(doc) {
   for (let i = 0; i < birds.length; i += 1) {
     const bird = birds[i];
     const status = birdOverlayStatus(bird);
-    if (status === 'confirmed_pigeon') continue;
+    if (status === 'confirmed' || status === 'confirmed_pigeon' || status === 'confirmed_chip') continue;
     const bbox = bboxFromBird(bird);
     if (!bbox) continue;
     const birdId = bird?.bird_id || (bird?._id != null ? String(bird._id) : `idx-${i}`);
@@ -678,6 +681,278 @@ async function buildNegativeClustersFromDocs(docIterable, opts = {}) {
   };
 }
 
+const POS_DEGREE_STEP = 1;
+
+function toNormalizedRect(bbox, imgW, imgH) {
+  if (!bbox) return null;
+  let x = Number(bbox.x);
+  let y = Number(bbox.y);
+  let w = Number(bbox.width);
+  let h = Number(bbox.height);
+  if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return null;
+  if (!looksNormalized(bbox)) {
+    if (!imgW || !imgH) return null;
+    x /= imgW;
+    y /= imgH;
+    w /= imgW;
+    h /= imgH;
+  }
+  return { x, y, w, h };
+}
+
+function rectCenter(rect) {
+  return { cx: rect.x + rect.w / 2, cy: rect.y + rect.h / 2 };
+}
+
+function centerInsideRect(rect, temp) {
+  const { cx, cy } = rectCenter(rect);
+  return cx >= temp.x && cx <= temp.x + temp.w && cy >= temp.y && cy <= temp.y + temp.h;
+}
+
+function unionRect(temp, rect) {
+  const x = Math.min(temp.x, rect.x);
+  const y = Math.min(temp.y, rect.y);
+  const x2 = Math.max(temp.x + temp.w, rect.x + rect.w);
+  const y2 = Math.max(temp.y + temp.h, rect.y + rect.h);
+  return { x, y, w: x2 - x, h: y2 - y };
+}
+
+function compareRects(a, b) {
+  const ca = rectCenter(a);
+  const cb = rectCenter(b);
+  if (ca.cy !== cb.cy) return ca.cy - cb.cy;
+  return ca.cx - cb.cx;
+}
+
+/** Pair sorted boxes: every new center lies in the group's temp box. */
+function centersFitTempBoxes(rects, tempBoxes) {
+  if (rects.length !== tempBoxes.length) return false;
+  for (let i = 0; i < rects.length; i += 1) {
+    if (!centerInsideRect(rects[i], tempBoxes[i])) return false;
+  }
+  return true;
+}
+
+/**
+ * Same device and camera pose (1°). Box layout is not gridded:
+ * a group keeps a temp box; a later detection joins when its center
+ * lies inside, then the temp box grows to the union.
+ */
+function positionPose(det) {
+  const rot = Number(det?.camera_position?.rotation);
+  const tilt = Number(det?.camera_position?.tilt);
+  if (!Number.isFinite(rot) || !Number.isFinite(tilt)) return null;
+  const boxes = overlayBirdBoxes(det);
+  if (!boxes.length) return null;
+  const imgW = det?.image_info?.zoomed_size?.width || det?.image_info?.original_size?.width || 0;
+  const imgH = det?.image_info?.zoomed_size?.height || det?.image_info?.original_size?.height || 0;
+  const rects = [];
+  for (const box of boxes) {
+    const rect = toNormalizedRect(box, imgW, imgH);
+    if (!rect) return null;
+    rects.push(rect);
+  }
+  rects.sort(compareRects);
+  const device = det?.device != null ? String(det.device) : '';
+  const cam = det?.camera_source || '';
+  const r = Math.round(rot / POS_DEGREE_STEP);
+  const t = Math.round(tilt / POS_DEGREE_STEP);
+  const n = rects.length;
+  const camPoseKey = `${device}|${cam}|r${r}|t${t}`;
+  const camName = resolveCamLabel(det) || cam || 'Kamera';
+  return {
+    key: `${camPoseKey}|n${n}`,
+    camPoseKey,
+    camPoseLabel: `${camName} · R ${r}° / T ${t}°`,
+    poseLabel: `${n} Box${n === 1 ? '' : 'en'}`,
+    rects
+  };
+}
+
+function absorbIntoCluster(cluster, item) {
+  cluster.count += 1;
+  cluster.detections.push(serializeDetectionMeta(item));
+  if (item.url) {
+    cluster.sources.push({
+      id: item.id,
+      memberKey: item.memberKey,
+      url: item.url,
+      boxes: item.boxes,
+      focusBox: pickPrimaryBox(item.boxes),
+      image_info: item.image_info,
+      processedAt: item.processedAt,
+      device: item.device,
+      classification_status: item.classification_status,
+      camera_source: item.camera_source,
+      camera_position: item.camera_position,
+      detection_authority: item.detection_authority,
+      esp_parallel: item.esp_parallel,
+      imageField: item.imageField,
+      size: item.size
+    });
+  }
+  for (let i = 0; i < item.rects.length; i += 1) {
+    cluster.tempBoxes[i] = unionRect(cluster.tempBoxes[i], item.rects[i]);
+  }
+  if (item.processedAt && (!cluster.firstAt || item.processedAt < cluster.firstAt)) {
+    cluster.firstAt = item.processedAt;
+  }
+  if (item.processedAt && (!cluster.lastAt || item.processedAt > cluster.lastAt)) {
+    cluster.lastAt = item.processedAt;
+  }
+}
+
+function mergeClusters(into, other) {
+  for (const det of other.detections) into.detections.push(det);
+  if (other.sources?.length) into.sources.push(...other.sources);
+  into.count = into.detections.length;
+  for (let i = 0; i < into.tempBoxes.length; i += 1) {
+    into.tempBoxes[i] = unionRect(into.tempBoxes[i], other.tempBoxes[i]);
+  }
+  if (other.firstAt && (!into.firstAt || other.firstAt < into.firstAt)) into.firstAt = other.firstAt;
+  if (other.lastAt && (!into.lastAt || other.lastAt > into.lastAt)) into.lastAt = other.lastAt;
+}
+
+/**
+ * Cluster negative detections at the same camera pose.
+ * Each group keeps a temp box. A later frame joins when its detection
+ * center lies inside that box; the box then grows to cover the new one.
+ */
+async function buildPositionBoxClusters(docIterable, opts = {}) {
+  const minCount = Math.max(2, Number(opts.minCount) || 2);
+  const strict = Boolean(opts.strict);
+  const buckets = new Map();
+  let scanned = 0;
+  let negatives = 0;
+
+  for await (const det of docIterable || []) {
+    scanned += 1;
+    if (!passesNegativeFilter(det, strict)) continue;
+    negatives += 1;
+    const pose = positionPose(det);
+    if (!pose) continue;
+    const picked = pickImageUrl(det);
+    if (!picked?.url) continue;
+    const item = {
+      id: String(det._id),
+      memberKey: String(det._id),
+      processedAt: det.processedAt,
+      device: det.device,
+      classification_status: det.classification_status || null,
+      boxes: overlayBirdBoxes(det),
+      rects: pose.rects,
+      url: picked.url,
+      image_info: det.image_info || null,
+      imageField: picked.field,
+      size: picked.url.length,
+      camera_source: det.camera_source || null,
+      camera_position: det.camera_position || null,
+      detection_authority: det.detection_authority || null,
+      esp_parallel: det.esp_parallel || null,
+      cam: resolveCamLabel(det),
+      poseLabel: pose.poseLabel,
+      poseKey: pose.key,
+      camPoseKey: pose.camPoseKey,
+      camPoseLabel: pose.camPoseLabel
+    };
+    if (!buckets.has(pose.key)) buckets.set(pose.key, []);
+    buckets.get(pose.key).push(item);
+  }
+
+  const groups = [];
+  for (const items of buckets.values()) {
+    items.sort((a, b) => {
+      const ta = a.processedAt ? new Date(a.processedAt).getTime() : 0;
+      const tb = b.processedAt ? new Date(b.processedAt).getTime() : 0;
+      return ta - tb;
+    });
+    const clusters = [];
+    for (const item of items) {
+      const hits = [];
+      for (let i = 0; i < clusters.length; i += 1) {
+        if (centersFitTempBoxes(item.rects, clusters[i].tempBoxes)) hits.push(i);
+      }
+      if (!hits.length) {
+        clusters.push({
+          hash: '',
+          kind: 'position',
+          scope: 'layout',
+          count: 0,
+          size: item.size,
+          imageField: item.imageField,
+          poseLabel: item.poseLabel,
+          poseKey: item.poseKey,
+          camPoseKey: item.camPoseKey,
+          camPoseLabel: item.camPoseLabel,
+          tempBoxes: item.rects.map((rect) => ({ ...rect })),
+          firstAt: item.processedAt,
+          lastAt: item.processedAt,
+          thumbUrl: null,
+          detections: [],
+          sources: []
+        });
+        absorbIntoCluster(clusters[clusters.length - 1], item);
+        continue;
+      }
+      const primary = clusters[hits[0]];
+      absorbIntoCluster(primary, item);
+      for (let h = hits.length - 1; h >= 1; h -= 1) {
+        mergeClusters(primary, clusters[hits[h]]);
+        clusters.splice(hits[h], 1);
+      }
+    }
+    for (const cluster of clusters) {
+      const seed = `${cluster.poseKey}|${cluster.detections[0]?.id || ''}`;
+      cluster.hash = `pos-${crypto.createHash('sha256').update(seed).digest('hex').slice(0, 16)}`;
+      groups.push(cluster);
+    }
+  }
+
+  const maxDistance = Math.min(32, Math.max(1, Number(opts.maxDistance) || 8));
+  const kept = groups.filter((cluster) => cluster.count >= minCount);
+  for (const cluster of kept) {
+    const prepared = await mapPool(cluster.sources || [], 4, (src) => hashSimilarItem(src, 'detection'));
+    const similar = clusterSimilarFromHashed(
+      prepared.filter(Boolean),
+      { minCount: 2, maxDistance, scope: 'detection' }
+    );
+    const used = new Set(similar.flatMap((sub) => (sub.detections || []).map((d) => String(d.id))));
+    const leftovers = (cluster.detections || []).filter((d) => !used.has(String(d.id)));
+    cluster.subgroups = similar.map((sub) => ({
+      hash: `${cluster.hash}:${sub.hash}`,
+      kind: 'similar',
+      count: sub.count,
+      firstAt: sub.firstAt,
+      lastAt: sub.lastAt,
+      thumbUrl: sub.thumbUrl || null,
+      maxDistance,
+      detections: sub.detections
+    }));
+    if (leftovers.length && cluster.subgroups.length) {
+      cluster.subgroups.push({
+        hash: `${cluster.hash}:unique`,
+        kind: 'unique',
+        count: leftovers.length,
+        firstAt: leftovers[0]?.processedAt || null,
+        lastAt: leftovers[leftovers.length - 1]?.processedAt || null,
+        thumbUrl: null,
+        detections: leftovers
+      });
+    }
+    const firstThumb = prepared.find((row) => row?.thumbUrl)?.thumbUrl;
+    if (firstThumb) cluster.thumbUrl = firstThumb;
+    delete cluster.sources;
+  }
+  for (const cluster of groups) delete cluster.sources;
+
+  return {
+    clusters: finalizeClusters(groups, minCount),
+    scanned,
+    negatives,
+    hashedCount: negatives
+  };
+}
+
 module.exports = {
   hashImageUrl,
   hashBytes,
@@ -685,5 +960,6 @@ module.exports = {
   averageHash64,
   buildNegativeDuplicateClusters,
   buildNegativeSimilarClusters,
-  buildNegativeClustersFromDocs
+  buildNegativeClustersFromDocs,
+  buildPositionBoxClusters
 };

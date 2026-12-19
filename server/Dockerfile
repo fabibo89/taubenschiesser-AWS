@@ -1,9 +1,9 @@
-FROM node:18-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 
-# Install FFmpeg for image capture
-RUN apk add --no-cache ffmpeg
+# Install FFmpeg for image capture and curl for the compose healthcheck
+RUN apk add --no-cache ffmpeg curl
 
 # Copy package files
 COPY package*.json ./
@@ -15,14 +15,14 @@ RUN npm install --only=production
 COPY . .
 
 # Create logs and images directories
-RUN mkdir -p logs images
+RUN mkdir -p logs images /data/detection-images
 
 # Create non-root user
 RUN addgroup -g 1001 -S nodejs
 RUN adduser -S nodejs -u 1001
 
 # Change ownership
-RUN chown -R nodejs:nodejs /app
+RUN chown -R nodejs:nodejs /app /data
 USER nodejs
 
 # Expose port

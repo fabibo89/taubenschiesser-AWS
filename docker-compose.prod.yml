@@ -18,11 +18,14 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
       CLIENT_URL: ${CLIENT_URL:-http://localhost:3000}
       CV_SERVICE_URL: http://cv-service:8000
+      DETECTION_IMAGE_DIR: /data/detection-images
       # AWS IoT (optional, falls genutzt)
       AWS_IOT_ENDPOINT: ${AWS_IOT_ENDPOINT:-}
       AWS_REGION: ${AWS_REGION:-eu-central-1}
     ports:
       - "5001:5000"
+    volumes:
+      - ./data/detection-images:/data/detection-images
     # MongoDB läuft auf Host-System, daher kein depends_on
     depends_on:
       - cv-service
