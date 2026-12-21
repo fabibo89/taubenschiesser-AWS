@@ -1,6 +1,7 @@
 /**
  * Review is confirmed / rejected / open.
- * The detection class says whether that review is about a pigeon or a chip.
+ * The bird class says whether that review is about a pigeon or a chip.
+ * detections[].class stays the model output.
  * Legacy statuses are accepted until migration rewrites them.
  */
 
@@ -62,16 +63,6 @@ function birdClassOf(bird, doc) {
   const fromReview = classFromLegacyStatus(reviewStatus, undefined);
   if (fromReview != null) return fromReview;
   if (bird?.class) {
-    if (
-      bird.role === 'main'
-      && !isYoloChipBird(bird)
-      && doc?.detection_authority === 'esp'
-      && isCatClass(bird.class)
-      && bird.review?.status !== 'confirmed_chip'
-      && bird.review?.status !== 'no_chip'
-    ) {
-      return 'bird';
-    }
     return bird.class;
   }
   const birdId = bird?.bird_id;

@@ -419,11 +419,15 @@ const TaubenTinder = () => {
     }
   }, [detections, currentIndex, loadImageForDetection]);
 
-  // Reset card position when detection changes (image layout recalculated separately)
+  const currentDetectionId = detections[currentIndex]?._id;
+
+  // Reset card position when the visible detection changes.
+  // After a swipe the current card is removed from the list, so currentIndex
+  // often stays the same and cannot be the reset trigger.
   useEffect(() => {
     setOffset({ x: 0, y: 0 });
     setNearestAtPosition({ before: null, after: null });
-  }, [currentIndex]);
+  }, [currentDetectionId]);
 
   // Fetch nearest detection at same position (before/after) for "X min davor/danach" tag
   useEffect(() => {
@@ -453,7 +457,6 @@ const TaubenTinder = () => {
     return info.original_size || info.zoomed_size || null;
   }, []);
 
-  const currentDetectionId = detections[currentIndex]?._id;
   const currentImageEntry = currentDetectionId != null
     ? imageByDetectionId[currentDetectionId]
     : undefined;
@@ -577,6 +580,12 @@ const TaubenTinder = () => {
 
     setUndoBusy(true);
     try {
+      if (lastUndo.restoreClass && lastUndo.birdId) {
+        await axios.patch(`/api/cv/detections/${lastUndo.detection._id}/bird-class`, {
+          birdId: lastUndo.birdId,
+          class: lastUndo.restoreClass
+        });
+      }
       await axios.patch(`/api/cv/detections/${lastUndo.detection._id}/classify`, {
         action: 'unclassified'
       });
@@ -630,11 +639,13 @@ const TaubenTinder = () => {
     if (without.length > 0) {
       setDetections(without);
       setCurrentIndex(Math.min(idx, without.length - 1));
+      setOffset({ x: 0, y: 0 });
       return;
     }
 
     setDetections([]);
     setCurrentIndex(0);
+    setOffset({ x: 0, y: 0 });
     setSessionBase(0);
     await fetchUnclassifiedDetections({
       excludeIds: doneId ? [doneId] : []
@@ -779,6 +790,7 @@ const TaubenTinder = () => {
         .catch((err) => {
           console.error('Error processing swipe action:', err);
           toast.error('Fehler beim Verarbeiten der Aktion');
+          setOffset({ x: 0, y: 0 });
         })
         .finally(() => setLoadingNext(false));
     } else {
@@ -1554,19 +1566,34 @@ const TaubenTinder = () => {
                 toast.error('Kein Objekt zum Umschalten');
                 return;
               }
-              const nextClass = reviewMode === 'chip' ? 'bird' : 'cat';
+              const asChip = reviewMode !== 'chip';
+              const previousClass = isCatClass(
+                detection?.birds?.find((b) => b.role === 'main')?.class
+                || detection?.target_bird?.class
+              ) ? 'cat' : 'bird';
+              const imageData = imageByDetectionIdRef.current[detection._id];
+              setLoadingNext(true);
               try {
-                await axios.patch(`/api/cv/detections/${detection._id}/bird-class`, {
-                  birdId,
-                  class: nextClass
+                await axios.patch(`/api/cv/detections/${detection._id}/classify`, {
+                  action: asChip ? 'confirm_chip' : 'confirm_pigeon'
                 });
-                toast.info(nextClass === 'cat' ? 'Als Chip markiert' : 'Als Taube markiert');
+                setLastUndo({
+                  detection,
+                  action: 'confirm',
+                  birdId,
+                  restoreClass: previousClass,
+                  imageData: imageData && imageData !== 'loading' ? imageData : undefined
+                });
+                toast.success(asChip ? 'Als Chip bestätigt' : 'Als Taube bestätigt');
+                await advanceToNext();
               } catch (err) {
-                toast.error(err.response?.data?.error || 'Klasse konnte nicht geändert werden');
+                toast.error(err.response?.data?.error || 'Bestätigung fehlgeschlagen');
+              } finally {
+                setLoadingNext(false);
               }
             }}
             sx={{ width: 64, height: 64 }}
-            title={reviewMode === 'chip' ? 'Ist eine Taube (Klasse wechseln)' : 'Ist ein Chip (Klasse wechseln)'}
+            title={reviewMode === 'chip' ? 'Ist eine Taube' : 'Ist ein Chip'}
           >
             {reviewMode === 'chip'
               ? <TinderLucideIcon icon={Bird} />

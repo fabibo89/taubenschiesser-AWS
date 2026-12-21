@@ -52,16 +52,6 @@ export function birdClassOf(bird, doc) {
   const fromReview = classFromReviewStatus(reviewStatus);
   if (fromReview != null) return fromReview;
   if (bird?.class) {
-    if (
-      bird.role === 'main'
-      && !isYoloChipBird(bird)
-      && doc?.detection_authority === 'esp'
-      && isCatClass(bird.class)
-      && bird.review?.status !== 'confirmed_chip'
-      && bird.review?.status !== 'no_chip'
-    ) {
-      return 'bird';
-    }
     return bird.class;
   }
   const birdId = bird?.bird_id;

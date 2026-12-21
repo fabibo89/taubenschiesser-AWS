@@ -930,17 +930,10 @@ function setBirdClass(doc, { birdId, className } = {}) {
   attachLiveBirdLayer(doc);
   const bird = (doc.birds || []).find((entry) => entry && entry.bird_id === birdId);
   if (!bird) return null;
+  // Review lane only. Model output on detections, target_bird and model_runs stays as recognized.
   bird.class = nextClass;
   bird.tooFar = false;
   bird.review = emptyReview();
-  const det = (doc.detections || []).find((entry) => entry && entry.bird_id === birdId);
-  if (det) det.class = nextClass;
-  if (doc.target_bird && doc.target_bird.bird_id === birdId) doc.target_bird.class = nextClass;
-  (doc.model_runs || []).forEach((run) => {
-    (run.boxes || []).forEach((box) => {
-      if (box && box.bird_id === birdId) box.class = nextClass;
-    });
-  });
   if (bird.role === 'main') {
     doc.classification_status = null;
     doc.classifiedAt = null;
@@ -949,9 +942,6 @@ function setBirdClass(doc, { birdId, className } = {}) {
   }
   if (typeof doc.markModified === 'function') {
     doc.markModified('birds');
-    doc.markModified('detections');
-    doc.markModified('model_runs');
-    doc.markModified('target_bird');
   }
   return bird;
 }
