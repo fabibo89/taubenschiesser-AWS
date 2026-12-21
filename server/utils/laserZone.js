@@ -75,8 +75,13 @@ function normalizeLaserZone(zone) {
     enabled: laserEnabled,
     laserEnabled,
     shape: 'polygon',
-    points
+    points,
+    matchMode: normalizeMatchMode(zone.matchMode)
   };
+}
+
+function normalizeMatchMode(value) {
+  return value === 'box' ? 'box' : 'center';
 }
 
 function isLaserRestrictionActive(zone) {
@@ -116,12 +121,82 @@ function bboxCenterToNormalized(bbox, zoomFactor, originalWidth, originalHeight)
   return { x: cx / W, y: cy / H };
 }
 
+function bboxToNormalizedRect(bbox, zoomFactor, originalWidth, originalHeight) {
+  if (!bbox || !originalWidth || !originalHeight) return null;
+  const zoom = Math.max(1, Number(zoomFactor) || 1);
+  const width = Number(originalWidth);
+  const height = Number(originalHeight);
+  const zoomWidth = width / zoom;
+  const zoomHeight = height / zoom;
+  const startX = (width - zoomWidth) / 2;
+  const startY = (height - zoomHeight) / 2;
+  const x1 = (startX + Number(bbox.x || 0)) / width;
+  const y1 = (startY + Number(bbox.y || 0)) / height;
+  const x2 = (startX + Number(bbox.x || 0) + Number(bbox.width || 0)) / width;
+  const y2 = (startY + Number(bbox.y || 0) + Number(bbox.height || 0)) / height;
+  if (![x1, y1, x2, y2].every(Number.isFinite)) return null;
+  return {
+    x1: Math.min(x1, x2),
+    y1: Math.min(y1, y2),
+    x2: Math.max(x1, x2),
+    y2: Math.max(y1, y2)
+  };
+}
+
+function segmentsIntersect(a, b, c, d) {
+  const orient = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const onSegment = (p, q, r) => (
+    Math.min(p.x, r.x) - 1e-9 <= q.x && q.x <= Math.max(p.x, r.x) + 1e-9
+    && Math.min(p.y, r.y) - 1e-9 <= q.y && q.y <= Math.max(p.y, r.y) + 1e-9
+  );
+  const o1 = orient(a, b, c);
+  const o2 = orient(a, b, d);
+  const o3 = orient(c, d, a);
+  const o4 = orient(c, d, b);
+  if (o1 === 0 && onSegment(a, c, b)) return true;
+  if (o2 === 0 && onSegment(a, d, b)) return true;
+  if (o3 === 0 && onSegment(c, a, d)) return true;
+  if (o4 === 0 && onSegment(c, b, d)) return true;
+  return (o1 > 0) !== (o2 > 0) && (o3 > 0) !== (o4 > 0);
+}
+
+function bboxTouchesPolygon(rect, points) {
+  const polygon = clampPolygonPoints(points);
+  const corners = [
+    { x: rect.x1, y: rect.y1 },
+    { x: rect.x2, y: rect.y1 },
+    { x: rect.x2, y: rect.y2 },
+    { x: rect.x1, y: rect.y2 }
+  ];
+  if (corners.some((corner) => isPointInPolygon(corner.x, corner.y, polygon))) return true;
+  if (polygon.some((point) => (
+    point.x >= rect.x1 && point.x <= rect.x2 && point.y >= rect.y1 && point.y <= rect.y2
+  ))) return true;
+  const edges = [
+    [corners[0], corners[1]],
+    [corners[1], corners[2]],
+    [corners[2], corners[3]],
+    [corners[3], corners[0]]
+  ];
+  for (let i = 0; i < polygon.length; i += 1) {
+    const start = polygon[i];
+    const end = polygon[(i + 1) % polygon.length];
+    if (edges.some(([a, b]) => segmentsIntersect(a, b, start, end))) return true;
+  }
+  return false;
+}
+
 function isBirdInZone(targetBird, zone, zoomFactor, originalWidth, originalHeight) {
   const normalized = normalizeLaserZone(zone);
   if (!normalized) return false;
 
   const bbox = targetBird?.bbox;
   if (!bbox) return false;
+
+  if (normalized.matchMode === 'box') {
+    const rect = bboxToNormalizedRect(bbox, zoomFactor, originalWidth, originalHeight);
+    return !!rect && bboxTouchesPolygon(rect, normalized.points);
+  }
 
   const center = bboxCenterToNormalized(bbox, zoomFactor, originalWidth, originalHeight);
   if (!center) return false;
@@ -168,7 +243,8 @@ function normalizeActionZone(zone, flagName) {
     enabled,
     [flagName]: enabled,
     shape: 'polygon',
-    points: normalized.points
+    points: normalized.points,
+    matchMode: normalized.matchMode
   };
 }
 

@@ -67,8 +67,13 @@ export function normalizeActionZone(zone, flagName) {
     enabled,
     [flagName]: enabled,
     shape: 'polygon',
-    points: normalized.points
+    points: normalized.points,
+    matchMode: normalized.matchMode
   };
+}
+
+export function normalizeMatchMode(value) {
+  return value === 'box' ? 'box' : 'center';
 }
 
 export function normalizeAudioZone(zone) {
@@ -89,22 +94,23 @@ export function hasActiveFlashZone(zone) {
   return !!(normalized && normalized.enabled);
 }
 
-export function buildActionZonePayload(enabled, points, flagName) {
+export function buildActionZonePayload(enabled, points, flagName, matchMode) {
   if (!enabled) return null;
   return {
     enabled: true,
     [flagName]: true,
     shape: 'polygon',
-    points: clampPolygonPoints(points)
+    points: clampPolygonPoints(points),
+    matchMode: normalizeMatchMode(matchMode)
   };
 }
 
-export function buildAudioZonePayload(enabled, points) {
-  return buildActionZonePayload(enabled, points, 'audioEnabled');
+export function buildAudioZonePayload(enabled, points, matchMode) {
+  return buildActionZonePayload(enabled, points, 'audioEnabled', matchMode);
 }
 
-export function buildFlashZonePayload(enabled, points) {
-  return buildActionZonePayload(enabled, points, 'flashEnabled');
+export function buildFlashZonePayload(enabled, points, matchMode) {
+  return buildActionZonePayload(enabled, points, 'flashEnabled', matchMode);
 }
 
 export function isRoutePointAudioEnabled(coordinate) {
@@ -155,7 +161,8 @@ export function normalizeLaserZone(zone) {
     enabled: laserEnabled,
     laserEnabled,
     shape: 'polygon',
-    points
+    points,
+    matchMode: normalizeMatchMode(zone.matchMode)
   };
 }
 
@@ -283,13 +290,14 @@ export function getZoomCropRect(zoom) {
   };
 }
 
-export function buildLaserZonePayload(laserEnabled, points) {
+export function buildLaserZonePayload(laserEnabled, points, matchMode) {
   if (!laserEnabled) return null;
   return {
     enabled: true,
     laserEnabled: true,
     shape: 'polygon',
-    points: clampPolygonPoints(points)
+    points: clampPolygonPoints(points),
+    matchMode: normalizeMatchMode(matchMode)
   };
 }
 

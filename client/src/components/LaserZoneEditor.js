@@ -10,6 +10,8 @@ import {
   FormControlLabel,
   Checkbox,
   Alert,
+  ToggleButton,
+  ToggleButtonGroup,
 } from '@mui/material';
 import {
   DEFAULT_POLYGON_POINTS,
@@ -17,6 +19,7 @@ import {
   normalizeLaserZone,
   normalizeAudioZone,
   normalizeFlashZone,
+  normalizeMatchMode,
   getZoomCropRect,
   updatePointAtIndex,
   insertPointOnEdge,
@@ -60,6 +63,9 @@ const LaserZoneEditor = ({
   const [laserEnabled, setLaserEnabled] = useState(true);
   const [audioEnabled, setAudioEnabled] = useState(false);
   const [flashEnabled, setFlashEnabled] = useState(false);
+  const [laserMatchMode, setLaserMatchMode] = useState('center');
+  const [audioMatchMode, setAudioMatchMode] = useState('center');
+  const [flashMatchMode, setFlashMatchMode] = useState('center');
   const [editTarget, setEditTarget] = useState('laser');
   const [laserPoints, setLaserPoints] = useState(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
   const [audioPoints, setAudioPoints] = useState(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
@@ -110,30 +116,37 @@ const LaserZoneEditor = ({
     if (normalized) {
       setLaserEnabled(normalized.laserEnabled);
       setLaserPoints(normalized.points.map((p) => ({ ...p })));
+      setLaserMatchMode(normalizeMatchMode(normalized.matchMode));
     } else {
       setLaserEnabled(false);
       setLaserPoints(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
+      setLaserMatchMode('center');
     }
 
     const audioNorm = normalizeAudioZone(audioZone);
     if (audioNorm) {
       setAudioEnabled(audioNorm.enabled);
       setAudioPoints(audioNorm.points.map((p) => ({ ...p })));
+      setAudioMatchMode(normalizeMatchMode(audioNorm.matchMode));
     } else if (audioEnabledProp === true || laserZone?.audioEnabled === true) {
       setAudioEnabled(true);
       setAudioPoints(FULL_FRAME_POINTS.map((p) => ({ ...p })));
+      setAudioMatchMode('center');
     } else {
       setAudioEnabled(false);
       setAudioPoints(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
+      setAudioMatchMode('center');
     }
 
     const flashNorm = normalizeFlashZone(flashZone);
     if (flashNorm) {
       setFlashEnabled(flashNorm.enabled);
       setFlashPoints(flashNorm.points.map((p) => ({ ...p })));
+      setFlashMatchMode(normalizeMatchMode(flashNorm.matchMode));
     } else {
       setFlashEnabled(false);
       setFlashPoints(DEFAULT_POLYGON_POINTS.map((p) => ({ ...p })));
+      setFlashMatchMode('center');
     }
 
     setSelectedIndex(null);
@@ -307,16 +320,19 @@ const LaserZoneEditor = ({
 
   const handleSave = () => {
     onSave({
-      laserZone: buildLaserZonePayload(laserEnabled, laserPoints),
+      laserZone: buildLaserZonePayload(laserEnabled, laserPoints, laserMatchMode),
       audioEnabled,
-      audioZone: buildAudioZonePayload(audioEnabled, audioPoints),
-      flashZone: buildFlashZonePayload(flashEnabled, flashPoints)
+      audioZone: buildAudioZonePayload(audioEnabled, audioPoints, audioMatchMode),
+      flashZone: buildFlashZonePayload(flashEnabled, flashPoints, flashMatchMode)
     });
   };
 
   const handleClearAll = () => {
     setLaserEnabled(false);
     setAudioEnabled(false);
+    setLaserMatchMode('center');
+    setAudioMatchMode('center');
+    setFlashMatchMode('center');
     setFlashEnabled(false);
     setSelectedIndex(null);
     onSave({ laserZone: null, audioEnabled: false, audioZone: null, flashZone: null });
@@ -415,51 +431,43 @@ const LaserZoneEditor = ({
         </Box>
 
         <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
-          Zone aus = an diesem Wegpunkt aus. Zone an = nur innerhalb.
+          Zone aus = an diesem Wegpunkt aus. Zone an = nur bei Treffer. Mittelpunkt = Box-Mitte in der Zone. Box-Berührung = die Box schneidet die Zone.
         </Typography>
-        <Box sx={{ mt: 0.5, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.5 }}>
-          <FormControlLabel
-            sx={{ alignItems: 'flex-start', mr: 0 }}
-            control={
-              <Checkbox
-                checked={laserEnabled}
-                onChange={(e) => {
-                  setLaserEnabled(e.target.checked);
-                  if (e.target.checked) setEditTarget('laser');
-                }}
-                sx={{ pt: 0.25 }}
+        <Box sx={{ mt: 0.5, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.75 }}>
+          {[
+            { id: 'laser', label: 'Laser-Zone aktiv', enabled: laserEnabled, setEnabled: setLaserEnabled, matchMode: laserMatchMode, setMatchMode: setLaserMatchMode },
+            { id: 'audio', label: 'Audio-Zone aktiv', enabled: audioEnabled, setEnabled: setAudioEnabled, matchMode: audioMatchMode, setMatchMode: setAudioMatchMode },
+            { id: 'flash', label: 'Blitz-Zone aktiv', enabled: flashEnabled, setEnabled: setFlashEnabled, matchMode: flashMatchMode, setMatchMode: setFlashMatchMode }
+          ].map((zone) => (
+            <Box key={zone.id} sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <FormControlLabel
+                sx={{ alignItems: 'center', mr: 0 }}
+                control={
+                  <Checkbox
+                    checked={zone.enabled}
+                    onChange={(e) => {
+                      zone.setEnabled(e.target.checked);
+                      if (e.target.checked) setEditTarget(zone.id);
+                    }}
+                  />
+                }
+                label={zone.label}
               />
-            }
-            label="Laser-Zone aktiv"
-          />
-          <FormControlLabel
-            sx={{ alignItems: 'flex-start', mr: 0 }}
-            control={
-              <Checkbox
-                checked={audioEnabled}
-                onChange={(e) => {
-                  setAudioEnabled(e.target.checked);
-                  if (e.target.checked) setEditTarget('audio');
-                }}
-                sx={{ pt: 0.25 }}
-              />
-            }
-            label="Audio-Zone aktiv"
-          />
-          <FormControlLabel
-            sx={{ alignItems: 'flex-start', mr: 0 }}
-            control={
-              <Checkbox
-                checked={flashEnabled}
-                onChange={(e) => {
-                  setFlashEnabled(e.target.checked);
-                  if (e.target.checked) setEditTarget('flash');
-                }}
-                sx={{ pt: 0.25 }}
-              />
-            }
-            label="Blitz-Zone aktiv"
-          />
+              {zone.enabled && (
+                <ToggleButtonGroup
+                  size="small"
+                  exclusive
+                  value={zone.matchMode}
+                  onChange={(_event, value) => {
+                    if (value) zone.setMatchMode(value);
+                  }}
+                >
+                  <ToggleButton value="center">Mittelpunkt</ToggleButton>
+                  <ToggleButton value="box">Box-Berührung</ToggleButton>
+                </ToggleButtonGroup>
+              )}
+            </Box>
+          ))}
         </Box>
       </DialogContent>
       <DialogActions>

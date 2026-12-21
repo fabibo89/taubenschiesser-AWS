@@ -453,10 +453,12 @@ const deviceSchema = new mongoose.Schema({
           type: Boolean,
           default: false
         },
-        /** Polygon: audio only when the bird center is inside. Absent = legacy whole-waypoint audioEnabled. */
+        /** Polygon: audio only when the bird matches the zone. Absent = legacy whole-waypoint audioEnabled. */
         audioZone: {
           enabled: { type: Boolean, default: false },
           audioEnabled: { type: Boolean, default: false },
+          /** center = bbox center inside; box = bbox touches the polygon. */
+          matchMode: { type: String, enum: ['center', 'box'], default: 'center' },
           shape: { type: String, enum: ['rect', 'quad', 'polygon'], default: 'polygon' },
           x: { type: Number, min: 0, max: 1 },
           y: { type: Number, min: 0, max: 1 },
@@ -467,10 +469,12 @@ const deviceSchema = new mongoose.Schema({
             y: { type: Number, min: 0, max: 1 }
           }]
         },
-        /** Polygon: flash only when the bird center is inside. Absent = flash on the whole frame if global flash is on. */
+        /** Polygon: flash only when the bird matches the zone. */
         flashZone: {
           enabled: { type: Boolean, default: false },
           flashEnabled: { type: Boolean, default: false },
+          /** center = bbox center inside; box = bbox touches the polygon. */
+          matchMode: { type: String, enum: ['center', 'box'], default: 'center' },
           shape: { type: String, enum: ['rect', 'quad', 'polygon'], default: 'polygon' },
           x: { type: Number, min: 0, max: 1 },
           y: { type: Number, min: 0, max: 1 },
@@ -484,6 +488,8 @@ const deviceSchema = new mongoose.Schema({
         laserZone: {
           enabled: { type: Boolean, default: false },
           laserEnabled: { type: Boolean, default: false },
+          /** center = bbox center inside; box = bbox touches the polygon. */
+          matchMode: { type: String, enum: ['center', 'box'], default: 'center' },
           shape: { type: String, enum: ['rect', 'quad', 'polygon'], default: 'polygon' },
           x: { type: Number, min: 0, max: 1 },
           y: { type: Number, min: 0, max: 1 },
