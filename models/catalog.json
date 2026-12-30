@@ -35,6 +35,39 @@
         }
       ],
       "tests": []
+    },
+    {
+      "id": "espdet-bird-640-s8-p4",
+      "name": "espdet_bird_640_s8_p4.espdl",
+      "role": "esp",
+      "artifacts": [
+        {
+          "runtime": "esp-p4",
+          "file": "espdet_bird_640_s8_p4.espdl"
+        }
+      ],
+      "classes": [
+        "bird"
+      ],
+      "hosts": [
+        {
+          "ip": "192.168.10.97",
+          "port": 8080,
+          "deviceName": "Taubenschiesser West",
+          "cameraName": "ESP-P4 Cam",
+          "ready": true,
+          "seenAt": "2026-12-30T19:53:35.835Z"
+        }
+      ],
+      "tests": [],
+      "backend": "espdet",
+      "imgsz": 640,
+      "weights": "espdet_bird_640_best.pt",
+      "dataset": "yolo-dataset-2026-10-08T17-15-42-759Z",
+      "model_id": "espdet-bird-640-20261008T224122Z",
+      "trained_at": "2026-10-08T22:41:22.000Z",
+      "quantized_at": "2026-10-09T09:49:04.136Z",
+      "dataset_exported_at": "2026-10-08T17:15:42.759Z"
     }
   ]
 }

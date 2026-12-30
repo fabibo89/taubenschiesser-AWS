@@ -124,11 +124,20 @@ function EspOnboardModelInfo({ health, loading, error, dense = false }) {
   const dataset = health.detect_dataset && health.detect_dataset !== '-'
     ? health.detect_dataset
     : null;
+  const modelId = health.detect_model_id && health.detect_model_id !== '-'
+    ? health.detect_model_id
+    : null;
+  const trainedAt = health.detect_trained_at && health.detect_trained_at !== '-'
+    ? health.detect_trained_at
+    : null;
+  const quantizedAt = health.detect_quantized_at && health.detect_quantized_at !== '-'
+    ? health.detect_quantized_at
+    : null;
 
   return (
     <Box sx={{ py: dense ? 0.5 : 0 }}>
       <Typography variant={dense ? 'body2' : 'subtitle2'} sx={{ fontWeight: 600 }}>
-        Auf dem ESP: <Box component="code" sx={{ fontWeight: 600 }}>{model}</Box>
+        Auf dem ESP: <Box component="code" sx={{ fontWeight: 600 }}>{modelId || model}</Box>
         {!ready && (
           <Typography component="span" variant="caption" color="warning.main" sx={{ ml: 1 }}>
             (nicht bereit)
@@ -138,8 +147,11 @@ function EspOnboardModelInfo({ health, loading, error, dense = false }) {
       <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.25 }}>
         Backend {backend}
         {imgsz != null ? ` · ${imgsz}px` : ''}
+        {modelId ? ` · ${model}` : ''}
         {weights ? ` · Weights ${weights}` : ''}
         {dataset ? ` · Dataset ${dataset}` : ''}
+        {trainedAt ? ` · trainiert ${trainedAt}` : ''}
+        {quantizedAt ? ` · quantisiert ${quantizedAt}` : ''}
       </Typography>
     </Box>
   );
@@ -192,6 +204,15 @@ const COLAB_START_SNIPPET = [
   `%run ${COLAB_SCRIPT_PATH} --imgsz 640`,
   '',
   '# 640 nutzt default batch=16; bei OOM: --batch 8 · optional schneller: --batch 32'
+].join('\n');
+const COLAB_RETEACH_SNIPPET = [
+  'from google.colab import drive',
+  `drive.mount("${COLAB_DRIVE_MOUNT}")`,
+  '',
+  `%run ${COLAB_SCRIPT_PATH} --imgsz 640 --reteach`,
+  '',
+  '# Start: neueste result/*/espdet_bird_640_best.pt · 60 Epochen · lr0=0.001',
+  '# Andere Datei: --weights /content/drive/MyDrive/taubentraining/result/<lauf>/espdet_bird_640_best.pt'
 ].join('\n');
 
 const numberFormat = new Intl.NumberFormat('de-DE');
@@ -267,6 +288,7 @@ const ModelCreate = () => {
   const [driveUploading, setDriveUploading] = useState(false);
   const [drivePathCopied, setDrivePathCopied] = useState(false);
   const [colabSnippetCopied, setColabSnippetCopied] = useState(false);
+  const [colabReteachCopied, setColabReteachCopied] = useState(false);
   const [espTargets, setEspTargets] = useState([]);
   const [espTargetId, setEspTargetId] = useState('');
   const [espHealth, setEspHealth] = useState(null);
@@ -626,6 +648,16 @@ const ModelCreate = () => {
       await navigator.clipboard.writeText(COLAB_START_SNIPPET);
       setColabSnippetCopied(true);
       setTimeout(() => setColabSnippetCopied(false), 2000);
+    } catch {
+      setExportError('Zwischenablage nicht verfügbar');
+    }
+  };
+
+  const copyColabReteachSnippet = async () => {
+    try {
+      await navigator.clipboard.writeText(COLAB_RETEACH_SNIPPET);
+      setColabReteachCopied(true);
+      setTimeout(() => setColabReteachCopied(false), 2000);
     } catch {
       setExportError('Zwischenablage nicht verfügbar');
     }
@@ -1315,7 +1347,7 @@ const ModelCreate = () => {
               <Box>
                 <Typography variant="h6">6. „Keine Taube“-Duplikate</Typography>
                 <Typography variant="body2" color="text.secondary">
-                  Gleiche Position, dann Klassisch und Box-Objekte
+                  Klassisch und Box-Objekte
                   {!dataStepMounted[6] ? ' · noch nicht geladen' : ''}
                 </Typography>
               </Box>
@@ -1621,8 +1653,30 @@ const ModelCreate = () => {
                 Weights unter{' '}
                 <code>Meine Ablage/taubentraining/result/&lt;zip-name&gt;/</code>
                 {' '}z. B.{' '}
-                <code>…/result/yolo-dataset-…/espdet_bird_224_best.pt</code>
+                <code>…/result/yolo-dataset-…/espdet_bird_640_best.pt</code>
+                {' '}und <code>model.json</code> mit <code>model_id</code> sowie Export- und Trainingszeit.
               </Typography>
+              <Typography variant="subtitle2" sx={{ mt: 2, mb: 0.5 }}>
+                Reteach
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                Lernt von der neuesten <code>espdet_bird_640_best.pt</code> weiter.
+                Die neue YOLO-ZIP muss das ganze Set enthalten, inklusive der Fehldetections
+                als Bilder ohne Box. Vorher das aktualisierte{' '}
+                <code>colab_train.py</code> nach Drive legen.
+              </Typography>
+              <TextField
+                size="small"
+                fullWidth
+                multiline
+                minRows={6}
+                value={COLAB_RETEACH_SNIPPET}
+                InputProps={{ readOnly: true, sx: { fontFamily: 'monospace', fontSize: 13 } }}
+                sx={{ mb: 1, maxWidth: 720 }}
+              />
+              <Button variant="contained" size="small" onClick={copyColabReteachSnippet}>
+                {colabReteachCopied ? 'Kopiert' : 'Reteach-Kommando kopieren'}
+              </Button>
             </Paper>
 
             {exportJob.colabUploadError && (
@@ -1680,10 +1734,13 @@ const ModelCreate = () => {
               {espExportJob.result.bytes
                 ? ` (${numberFormat.format(espExportJob.result.bytes)} Bytes)`
                 : ''}
+              {espExportJob.result.modelId
+                ? ` · ${espExportJob.result.modelId}`
+                : ''}
               {espExportJob.result.manifestRelative
                 ? ` · Manifest: ${espExportJob.result.manifestRelative}`
                 : ' · detect_manifest.json'}
-              {' '}→ beide nach <code>phase1-camera/main/models/p4/</code>, dann Build/OTA.
+              {' '}→ <code>.espdl</code>, <code>detect_manifest.json</code> und <code>model.json</code> nach <code>phase1-camera/main/models/p4/</code>, dann Build/OTA.
             </Alert>
           )}
           {otaResult?.ok && (
@@ -1699,8 +1756,8 @@ const ModelCreate = () => {
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
               Quantisiert das gewählte ESPDet-<code>.pt</code> zu INT8-<code>.espdl</code>
               (Kalibrierung aus Frozen Val) und schreibt daneben{' '}
-              <code>detect_manifest.json</code> (backend/imgsz/score/nms) — wie die P4-Firmware
-              unter <code>main/models/p4/</code> erwartet. Build/OTA bleibt separat.
+              <code>detect_manifest.json</code> und <code>model.json</code> (model_id, Dataset-, Trainings- und Quantisierungszeit).
+              Die P4-Firmware liest die Version aus dem Manifest. Build/OTA bleibt separat.
             </Typography>
 
             {nasStatus && !nasStatus.mounted && (

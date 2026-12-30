@@ -18,6 +18,11 @@ const {
   resolveUltralyticsPython,
   resolveEspDetectionRoot
 } = require('./hostVal');
+const {
+  archiveCurrentRun,
+  recordQuantizedModel,
+  readJson
+} = require('../utils/espModelIdentity');
 
 const EXPORT_SCRIPT = path.join(__dirname, '../scripts/espdet_export_espdl.py');
 // Outside server/ so nodemon never sees calib/status/.espdl scratch writes.
@@ -473,25 +478,30 @@ async function runEspExport(userId, state) {
     const nasRoot = isMounted() ? trainingRoot() : null;
     const fileName = path.basename(localEspdl);
     const destEspdl = path.join(weightsDir, fileName);
+    const previous = readJson(path.join(weightsDir, 'model.json'));
+    if (previous?.model_id || fs.existsSync(destEspdl)) {
+      archiveCurrentRun(weightsDir);
+    }
     fs.copyFileSync(localEspdl, destEspdl);
 
     const scoreThr = Number(state.scoreThr);
     const nmsThr = Number(state.nmsThr);
-    const manifest = {
-      backend: 'espdet',
-      espdl: fileName,
+    const zipPath = state.datasetZipPath
+      || (state.datasetStem ? findDatasetZip(state.datasetStem)?.path : null);
+    const { record, manifest } = recordQuantizedModel({
+      runDir: weightsDir,
+      weightsPath,
+      espdlPath: destEspdl,
       imgsz,
-      score_thr: Number.isFinite(scoreThr) ? scoreThr : 0.25,
-      nms_thr: Number.isFinite(nmsThr) ? nmsThr : 0.7,
       target,
-      class_name: 'bird',
-      weights: state.weightsName || path.basename(weightsPath),
-      dataset_stem: state.datasetStem || null,
-      note:
-        'Copy .espdl + this file into phase1-camera/main/models/p4/ as detect_manifest.json'
-    };
+      scoreThr: Number.isFinite(scoreThr) ? scoreThr : 0.25,
+      nmsThr: Number.isFinite(nmsThr) ? nmsThr : 0.7,
+      datasetStem: state.datasetStem || null,
+      datasetZipPath: zipPath,
+      className: 'bird'
+    });
     const destManifest = path.join(weightsDir, 'detect_manifest.json');
-    fs.writeFileSync(destManifest, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    const destModelJson = path.join(weightsDir, 'model.json');
 
     let destBytes = null;
     try {
@@ -508,7 +518,7 @@ async function runEspExport(userId, state) {
 
     setProgress(state, 100, 'done', fileName);
     state.status = 'done';
-    state.message = `ESP-Export fertig · ${fileName} + detect_manifest.json`
+    state.message = `ESP-Export fertig · ${record.model_id} · ${fileName}`
       + (elapsedSec != null ? ` · ${elapsedSec}s` : '');
     state.finishedAt = new Date().toISOString();
     state.result = {
@@ -521,6 +531,11 @@ async function runEspExport(userId, state) {
       manifestRelative: nasRoot && destManifest.startsWith(nasRoot)
         ? path.relative(nasRoot, destManifest)
         : destManifest,
+      modelJsonPath: destModelJson,
+      modelId: record.model_id,
+      trainedAt: record.trained_at,
+      quantizedAt: record.quantized_at,
+      datasetExportedAt: record.dataset_exported_at,
       bytes: destBytes,
       imgsz,
       target,
@@ -534,7 +549,7 @@ async function runEspExport(userId, state) {
       runName: state.runName || null,
       datasetStem: state.datasetStem || null,
       note:
-        'Beide Dateien nach phase1-camera/main/models/p4/ kopieren, dann idf.py build + OTA.'
+        'espdl, detect_manifest.json und model.json nach phase1-camera/main/models/p4/ kopieren, dann idf.py build + OTA.'
     };
     cleanup = process.env.ESP_EXPORT_KEEP_WORK !== '1';
     persistStatus();

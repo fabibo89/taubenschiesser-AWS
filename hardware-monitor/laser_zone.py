@@ -348,6 +348,12 @@ def resolve_shoot_actions_for_detection(
     )
     config = taubenschiesser if isinstance(taubenschiesser, dict) else {}
     use_water = config.get("shootUseWater", True) is not False
+    shoot = target_bird.get("shoot") if isinstance(target_bird, dict) else None
+    if isinstance(shoot, dict):
+        use_water = use_water and shoot.get("water") is True
+        use_laser = use_laser and shoot.get("laser") is True
+        use_audio = use_audio and shoot.get("audio") is True
+        use_flash = use_flash and shoot.get("flash") is True
     return {"water": use_water, "laser": use_laser, "audio": use_audio, "flash": use_flash}
 
 

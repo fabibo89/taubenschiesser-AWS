@@ -6,7 +6,8 @@ const fs = require('fs');
 const { authenticateToken } = require('../middleware/auth');
 const Detection = require('../models/Detection');
 const Device = require('../models/Device');
-const { listModels } = require('../utils/modelCatalog');
+const { listModels, addUploadedModel, recordEspModel } = require('../utils/modelCatalog');
+const os = require('os');
 const { getReplayStatus, requestReplayStop, startReplay } = require('../services/modelReplay');
 const {
   getExportStatus,
@@ -67,6 +68,16 @@ const otaUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 16 * 1024 * 1024 }
 });
+const modelUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, os.tmpdir()),
+    filename: (_req, file, cb) => {
+      const safe = path.basename(file.originalname || 'model.onnx').replace(/[^A-Za-z0-9._-]/g, '_');
+      cb(null, `taubenschiesser-model-${Date.now()}-${safe}`);
+    }
+  }),
+  limits: { fileSize: 512 * 1024 * 1024 }
+});
 const BIRD_CLASSES = ['bird', 'birds', 'vogel', 'vögel', 'voegel', 'pigeon', 'taube', 'dove'];
 
 function hasStoredImage(field) {
@@ -80,7 +91,7 @@ function hasStoredImage(field) {
 
 function replayCatalog(requestedId) {
   const replayModels = listModels()
-    .filter((model) => model.role !== 'live')
+    .filter((model) => model.role === 'replay')
     .map((model) => {
       const onnx = (model.artifacts || []).find((a) => a.runtime === 'onnx');
       return {
@@ -1014,7 +1025,7 @@ const NEW_REVIEW_CASES = {
 
 function resolveReplayModel(modelId) {
   const replayModels = listModels()
-    .filter((model) => model.role !== 'live')
+    .filter((model) => model.role === 'replay')
     .map((model) => {
       const onnx = (model.artifacts || []).find((a) => a.runtime === 'onnx');
       return {
@@ -2857,6 +2868,90 @@ router.get('/replay', authenticateToken, (req, res) => {
 
 router.post('/replay/stop', authenticateToken, (req, res) => {
   res.json(requestReplayStop());
+});
+
+function parseEspAddress(ipValue, portValue) {
+  const raw = String(ipValue || '').trim();
+  const match = raw.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/);
+  if (!match) return null;
+  const ip = match[1];
+  if (ip.split('.').some((part) => Number(part) > 255)) return null;
+  const port = Number(portValue || match[2] || 8080);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { ip, port, baseUrl: `http://${ip}:${port}` };
+}
+
+async function readEspHealth(target) {
+  const response = await axios.get(`${target.baseUrl}/health`, {
+    timeout: 8000,
+    validateStatus: () => true
+  });
+  if (response.status >= 400 || !response.data || typeof response.data !== 'object') {
+    const error = new Error(`ESP ${target.ip} antwortet nicht mit /health`);
+    error.statusCode = 502;
+    throw error;
+  }
+  return response.data;
+}
+
+router.post('/esp', authenticateToken, async (req, res) => {
+  try {
+    const parsed = parseEspAddress(req.body?.ip, req.body?.port);
+    if (!parsed) return res.status(400).json({ error: 'Bitte eine IPv4-Adresse angeben' });
+    const targets = await listEspP4Targets(req.user.userId);
+    const known = targets.find((target) => target.ip === parsed.ip && Number(target.port) === parsed.port);
+    const target = {
+      ...parsed,
+      deviceName: known?.deviceName || null,
+      cameraName: known?.cameraName || null
+    };
+
+    try {
+      const health = await readEspHealth(target);
+      const saved = recordEspModel(health, target);
+      res.json({ models: listModels(), saved: [saved], failed: [] });
+    } catch (error) {
+      return res.status(error.statusCode || 502).json({
+        error: error.message || 'ESP-Modell konnte nicht gelesen werden',
+        failed: [{ ip: target.ip, port: target.port, error: error.message || 'nicht erreichbar' }]
+      });
+    }
+  } catch (error) {
+    logger.error('ESP model record error:', error);
+    res.status(error.statusCode || 500).json({ error: error.message || 'ESP-Modell konnte nicht hinterlegt werden' });
+  }
+});
+
+router.post('/upload', authenticateToken, (req, res) => {
+  modelUpload.single('model')(req, res, (uploadError) => {
+    const tempPath = req.file?.path;
+    const cleanup = () => {
+      if (tempPath && fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+    };
+    if (uploadError) {
+      cleanup();
+      const tooLarge = uploadError.code === 'LIMIT_FILE_SIZE';
+      return res.status(tooLarge ? 413 : 400).json({
+        error: tooLarge ? 'Die Modelldatei ist größer als 512 MB' : 'Upload fehlgeschlagen'
+      });
+    }
+    if (!req.file) {
+      return res.status(400).json({ error: 'Keine Modelldatei erhalten' });
+    }
+    try {
+      const model = addUploadedModel({
+        name: req.body?.name,
+        role: req.body?.role,
+        originalName: req.file.originalname,
+        tempPath: req.file.path
+      });
+      res.status(201).json({ model, models: listModels() });
+    } catch (error) {
+      cleanup();
+      logger.error('Model upload error:', error);
+      res.status(error.statusCode || 500).json({ error: error.message || 'Modell konnte nicht gespeichert werden' });
+    }
+  });
 });
 
 router.post('/:id/replay', authenticateToken, (req, res) => {

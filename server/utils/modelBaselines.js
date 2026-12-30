@@ -16,23 +16,7 @@ const {
 const WEIGHTS_DIR = path.join(__dirname, '../exports/benchmark-weights');
 
 /** Static catalog — resolved against NAS then local WEIGHTS_DIR. */
-const CATALOG = [
-  {
-    id: 'espdet-bird-224-colab-t4-2026-10-08',
-    label: 'ESPDet bird @224 — Colab T4 Baseline (08.10.2026)',
-    file: 'espdet_bird_224_baseline_best.pt',
-    lastFile: 'espdet_bird_224_baseline_last.pt',
-    nasRelativeBest: 'result/colab-t4-baseline-espdet-224/espdet_bird_224_best.pt',
-    nasRelativeLast: 'result/colab-t4-baseline-espdet-224/espdet_bird_224_last.pt',
-    imgsz: 224,
-    architecture: 'espdet_pico',
-    className: 'bird',
-    source: 'Colab T4 · Baseline',
-    drivePath: 'taubentraining/result/colab-t4-baseline-espdet-224/',
-    /** Prefer matching export ZIP on NAS Trainingsdata/ when present */
-    datasetStemHint: 'yolo-dataset-2026-10-08T17-15-42-759Z'
-  }
-];
+const CATALOG = [];
 
 function weightsDir() {
   return WEIGHTS_DIR;

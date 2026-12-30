@@ -103,7 +103,9 @@ function cleanupOldExports() {
   try {
     if (!fs.existsSync(EXPORT_DIR)) return;
     for (const name of fs.readdirSync(EXPORT_DIR)) {
-      if (!name.startsWith('yolo-') || !name.endsWith('.zip')) continue;
+      const isZip = name.startsWith('yolo-') && name.endsWith('.zip');
+      const isMeta = name.startsWith('yolo-dataset-') && name.endsWith('.json');
+      if (!isZip && !isMeta) continue;
       try {
         fs.unlinkSync(path.join(EXPORT_DIR, name));
       } catch (err) {
@@ -501,8 +503,10 @@ async function runExport(userId, state) {
   }
 
   state.message = 'ZIP wird geschrieben';
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const exportedAt = new Date().toISOString();
+  const stamp = exportedAt.replace(/[:.]/g, '-');
   const downloadName = `yolo-dataset-${stamp}.zip`;
+  const datasetStem = downloadName.replace(/\.zip$/i, '');
   const zipPath = path.join(EXPORT_DIR, downloadName);
   cleanupOldExports();
 
@@ -583,6 +587,23 @@ async function runExport(userId, state) {
             logger.error(`YOLO export ${item.id}: ${err.message}`);
           }
         }
+        const datasetMeta = {
+          dataset_stem: datasetStem,
+          exported_at: exportedAt,
+          val_ratio: usedRatio,
+          images: state.written,
+          skipped: state.skipped,
+          errors: state.errors,
+          train: trainStats,
+          val: valStats,
+          classes: ['bird']
+        };
+        archive.append(`${JSON.stringify(datasetMeta, null, 2)}\n`, { name: 'dataset.json' });
+        fs.writeFileSync(
+          path.join(EXPORT_DIR, `${datasetStem}.json`),
+          `${JSON.stringify(datasetMeta, null, 2)}\n`,
+          'utf8'
+        );
         await archive.finalize();
       } catch (err) {
         fail(err);
@@ -595,6 +616,8 @@ async function runExport(userId, state) {
     state.message = 'Angehalten';
     try {
       if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
+      const metaPath = path.join(EXPORT_DIR, `${datasetStem}.json`);
+      if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
     } catch {
       /* ignore */
     }

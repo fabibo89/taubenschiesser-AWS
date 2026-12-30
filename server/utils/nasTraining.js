@@ -171,9 +171,19 @@ function listResultRuns() {
     } catch {
       bytes = null;
     }
+    let identity = null;
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(runDir, 'model.json'), 'utf8'));
+      if (raw && typeof raw === 'object') identity = raw;
+    } catch {
+      identity = null;
+    }
+    const modelId = identity?.model_id || null;
     out.push({
       id: `nas-${dirent.name}`,
-      label: `NAS · ${dirent.name} @${imgsz}`,
+      label: modelId
+        ? `${modelId} · ${dirent.name}`
+        : `NAS · ${dirent.name} @${imgsz}`,
       runName: dirent.name,
       imgsz,
       architecture: 'espdet_pico',
@@ -188,7 +198,11 @@ function listResultRuns() {
       bytes,
       datasetStem: zip ? zip.stem : dirent.name,
       datasetZip: zip ? zip.path : null,
-      hasFrozenDataset: Boolean(zip)
+      hasFrozenDataset: Boolean(zip),
+      modelId,
+      trainedAt: identity?.trained_at || null,
+      quantizedAt: identity?.quantized_at || null,
+      datasetExportedAt: identity?.dataset_exported_at || null
     });
   }
   return out.sort((a, b) => String(b.runName).localeCompare(String(a.runName)));

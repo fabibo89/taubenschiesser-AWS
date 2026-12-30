@@ -23,7 +23,8 @@ import {
   Radio,
   RadioGroup,
   Divider,
-  Stack
+  Stack,
+  Collapse
 } from '@mui/material';
 import {
   Add as AddIcon,
@@ -33,7 +34,8 @@ import {
   CheckCircle as OnlineIcon,
   Error as OfflineIcon,
   Warning as WarningIcon,
-  Route as RouteIcon
+  Route as RouteIcon,
+  ExpandMore as ExpandMoreIcon
 } from '@mui/icons-material';
 import { DataGrid } from '@mui/x-data-grid';
 import { useNavigate } from 'react-router-dom';
@@ -51,6 +53,14 @@ import {
   defaultRaspberryPi,
   defaultEsp32P4
 } from '../utils/deviceCameras';
+
+const CAMERA_TYPE_TITLES = {
+  tapo: 'Tapo',
+  'raspberry-pi': 'Raspberry Pi',
+  'esp32-p4': 'ESP-P4 Cam',
+  direct: 'RTSP direkt',
+  local: 'Lokales Bild'
+};
 
 const RESOLUTION_RECT = [
   { value: '', label: 'Standard (Kamera-Default)' },
@@ -93,6 +103,36 @@ function layoutHasCameras(layout) {
   return layout === 'cam_only' || layout === 'separate' || layout === 'combined';
 }
 
+function formatModelDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('de-DE');
+}
+
+function espModelDetail(model) {
+  const ips = (model?.hosts || [])
+    .map((host) => host?.ip)
+    .filter(Boolean);
+  const trained = formatModelDate(model?.trained_at);
+  const quantized = formatModelDate(model?.quantized_at);
+  const parts = [];
+  if (ips.length) parts.push(ips.join(', '));
+  if (trained) parts.push(`trainiert ${trained}`);
+  if (quantized) parts.push(`quantisiert ${quantized}`);
+  return parts.join(' · ');
+}
+
+function cameraIpLabel(cam, formData) {
+  if (formData?.deviceLayout === 'combined' && cam?.role === 'master') {
+    return String(formData.taubenschiesser?.ip || '').trim();
+  }
+  if (cam?.type === 'tapo') return String(cam.tapo?.ip || '').trim();
+  if (cam?.type === 'raspberry-pi') return String(cam.raspberryPi?.ip || '').trim();
+  if (cam?.type === 'esp32-p4') return String(cam.esp32P4?.ip || '').trim();
+  return '';
+}
+
 function normalizeResolutionForSquare(resolution, square) {
   const opts = resolutionOptions(square);
   const cur = resolution == null || resolution === ''
@@ -123,7 +163,10 @@ const Devices = () => {
   const [loading, setLoading] = useState(true);
   const [openDialog, setOpenDialog] = useState(false);
   const [editingDevice, setEditingDevice] = useState(null);
+  const [expandedCameras, setExpandedCameras] = useState({});
   const [shootTestLoading, setShootTestLoading] = useState(false);
+  const [catalogModels, setCatalogModels] = useState([]);
+  const [modelToAdd, setModelToAdd] = useState({});
   const [routeDialogOpen, setRouteDialogOpen] = useState(false);
   const [routeDeviceId, setRouteDeviceId] = useState(null);
   const [formData, setFormData] = useState({
@@ -184,10 +227,23 @@ const Devices = () => {
     }
   };
 
+  const initialExpandedCameras = (cameras) => {
+    const list = Array.isArray(cameras) ? cameras : [];
+    if (list.length <= 1) {
+      return Object.fromEntries(list.map((cam) => [cam.id, true]));
+    }
+    return {};
+  };
+
+  const toggleCameraExpanded = (id) => {
+    setExpandedCameras((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
   const handleOpenDialog = (device = null) => {
     if (device) {
       setEditingDevice(device);
       const camState = ensureFormCameras(device);
+      setExpandedCameras(initialExpandedCameras(camState.cameras));
       setFormData({
         name: device.name,
         deviceLayout: device.deviceLayout || 'separate',
@@ -210,20 +266,163 @@ const Devices = () => {
           postShotFovCalibrate: !!device.taubenschiesser?.postShotFovCalibrate
         },
         monitorArmed: !!device.monitorArmed,
-        ...camState
+        detectionChecks: [],
+        ...camState,
+        cameras: hydrateCameraChecks(camState.cameras, device)
       });
     } else {
       setEditingDevice(null);
+      const camState = emptyCameraForm();
+      setExpandedCameras(initialExpandedCameras(camState.cameras));
       setFormData({
         name: '',
         deviceLayout: 'separate',
         location: { name: '', coordinates: { lat: 0, lng: 0 } },
         taubenschiesser: { ip: '', invertRotation: false, invertTilt: false, shootingTimeMs: 500, stabilizeTimeMs: 500, maxWaitBetweenMovesSeconds: 20, shootUseWater: true, shootUseLaser: true, shootUseAudio: false, shootUseFlash: false, shootLaserBlink: false, shootLaserBlinkMs: 100, postShotFovCalibrate: false },
         monitorArmed: false,
-        ...emptyCameraForm()
+        detectionChecks: [],
+        ...camState
       });
     }
+    setModelToAdd({});
     setOpenDialog(true);
+    axios.get('/api/models')
+      .then((response) => setCatalogModels(response.data.models || []))
+      .catch(() => setCatalogModels([]));
+  };
+
+  const catalogModel = (modelId) => catalogModels.find((model) => model.id === modelId);
+
+  const deviceShootCaps = (taubenschiesser = formData.taubenschiesser || {}) => ([
+    { key: 'water', label: 'Wasser', enabled: taubenschiesser.shootUseWater !== false },
+    { key: 'laser', label: 'Laser', enabled: taubenschiesser.shootUseLaser !== false },
+    { key: 'audio', label: 'Audio', enabled: !!taubenschiesser.shootUseAudio },
+    { key: 'flash', label: 'Blitz', enabled: !!taubenschiesser.shootUseFlash }
+  ]);
+
+  const defaultShootForDevice = () => ({
+    water: true,
+    laser: true,
+    audio: !!formData.taubenschiesser?.shootUseAudio,
+    flash: !!formData.taubenschiesser?.shootUseFlash
+  });
+
+  const defaultClassReaction = (name) => {
+    const value = String(name || '').trim().toLowerCase();
+    if (value === 'cat' || value === 'cats' || value === 'katze') return 'save';
+    const birdWords = ['bird', 'birds', 'vogel', 'pigeon', 'dove', 'taube'];
+    if (birdWords.includes(value)) return 'save_and_shoot';
+    return 'save';
+  };
+
+  const hydrateDetectionChecks = (checks, taubenschiesser) => {
+    const caps = {
+      water: taubenschiesser?.shootUseWater !== false,
+      laser: taubenschiesser?.shootUseLaser !== false,
+      audio: !!taubenschiesser?.shootUseAudio,
+      flash: !!taubenschiesser?.shootUseFlash
+    };
+    return (Array.isArray(checks) ? checks : []).map((check) => ({
+      ...check,
+      classes: (check.classes || []).map((item) => {
+        if (item.reaction !== 'save_and_shoot') return { name: item.name, reaction: item.reaction || 'save' };
+        const stored = item.shoot && typeof item.shoot === 'object';
+        return {
+          name: item.name,
+          reaction: 'save_and_shoot',
+          shoot: stored ? {
+            water: item.shoot.water === true,
+            laser: item.shoot.laser === true,
+            audio: item.shoot.audio === true,
+            flash: item.shoot.flash === true
+          } : {
+            water: true,
+            laser: true,
+            audio: caps.audio,
+            flash: caps.flash
+          }
+        };
+      })
+    }));
+  };
+
+  const hydrateCameraChecks = (cameras, device) => {
+    const list = Array.isArray(cameras) ? cameras : [];
+    const anyCameraChecks = list.some((camera) => (camera.detectionChecks || []).length);
+    return list.map((camera) => {
+      const source = (!anyCameraChecks && camera.role === 'master')
+        ? (device.detectionChecks || [])
+        : (camera.detectionChecks || []);
+      return {
+        ...camera,
+        detectionChecks: hydrateDetectionChecks(source, device.taubenschiesser)
+      };
+    });
+  };
+
+  const deviceHasCameraChecks = (cameras = formData.cameras) => (
+    (cameras || []).some((camera) => (camera.detectionChecks || []).length)
+  );
+
+  const addDetectionModel = (cameraId) => {
+    const model = catalogModel(modelToAdd[cameraId]);
+    if (!model) return;
+    const camera = (formData.cameras || []).find((item) => item.id === cameraId);
+    if ((camera?.detectionChecks || []).some((check) => check.modelId === model.id)) {
+      toast.error('Dieses Modell ist an dieser Kamera schon eingetragen');
+      return;
+    }
+    const classes = (model.classes || []).map((name) => {
+      const reaction = defaultClassReaction(name);
+      return reaction === 'save_and_shoot'
+        ? { name, reaction, shoot: defaultShootForDevice() }
+        : { name, reaction };
+    }).filter((item) => {
+      const value = String(item.name || '').toLowerCase();
+      return value === 'bird' || value === 'cat' || (model.classes || []).length <= 8;
+    });
+    const host = (model.hosts || [])[0];
+    setFormData((prev) => ({
+      ...prev,
+      cameras: (prev.cameras || []).map((item) => (
+        item.id === cameraId
+          ? {
+            ...item,
+            detectionChecks: [
+              ...(item.detectionChecks || []),
+              {
+                modelId: model.id,
+                hostIp: host?.ip || '',
+                hostPort: host?.port || 8080,
+                classes: classes.length ? classes : (model.classes || []).slice(0, 1).map((name) => {
+                  const reaction = defaultClassReaction(name);
+                  return reaction === 'save_and_shoot'
+                    ? { name, reaction, shoot: defaultShootForDevice() }
+                    : { name, reaction };
+                })
+              }
+            ]
+          }
+          : item
+      ))
+    }));
+    setModelToAdd((prev) => ({ ...prev, [cameraId]: '' }));
+  };
+
+  const updateDetectionCheck = (cameraId, modelId, patch) => {
+    setFormData((prev) => ({
+      ...prev,
+      cameras: (prev.cameras || []).map((camera) => (
+        camera.id === cameraId
+          ? {
+            ...camera,
+            detectionChecks: (camera.detectionChecks || []).map((check) => (
+              check.modelId === modelId ? { ...check, ...patch } : check
+            ))
+          }
+          : camera
+      ))
+    }));
   };
 
   const setCameras = (nextListOrFn) => {
@@ -256,10 +455,16 @@ const Devices = () => {
   };
 
   const addCamera = (type = 'raspberry-pi') => {
+    let createdId = '';
     setCameras((list) => {
       const role = list.length === 0 ? 'master' : 'slave';
-      return [...list, createCameraEntry(type, role)];
+      const entry = createCameraEntry(type, role);
+      createdId = entry.id;
+      return [...list, entry];
     });
+    if (createdId) {
+      setExpandedCameras((prev) => ({ ...prev, [createdId]: true }));
+    }
   };
 
   const removeCamera = (id) => {
@@ -282,6 +487,7 @@ const Devices = () => {
   };
 
   const setDeviceLayout = (nextLayout) => {
+    let createdId = '';
     setFormData((prev) => {
       const layout = DEVICE_LAYOUT_OPTIONS.some((o) => o.value === nextLayout)
         ? nextLayout
@@ -290,7 +496,9 @@ const Devices = () => {
       if (layout === 'combined') {
         let cameras = [...(prev.cameras || [])];
         if (cameras.length === 0) {
-          cameras = [createCameraEntry('esp32-p4', 'master', 'ESP-P4')];
+          const entry = createCameraEntry('esp32-p4', 'master', 'ESP-P4');
+          cameras = [entry];
+          createdId = entry.id;
         }
         const ip = (prev.taubenschiesser?.ip || '').trim();
         if (ip) {
@@ -317,6 +525,9 @@ const Devices = () => {
       }
       return next;
     });
+    if (createdId) {
+      setExpandedCameras((prev) => ({ ...prev, [createdId]: true }));
+    }
   };
 
   const setSharedDeviceIp = (ip) => {
@@ -477,6 +688,25 @@ const Devices = () => {
     }
     if (layoutHasCameras(layout) && !(formData.cameras || []).length) {
       toast.error('Mindestens eine Kamera ist erforderlich');
+      return;
+    }
+    const incomplete = (formData.cameras || []).some((camera) => (
+      (camera.detectionChecks || []).some((check) => !(check.classes || []).length)
+    ));
+    if (incomplete) {
+      toast.error('Jedes Erkennungsmodell braucht mindestens eine Klasse');
+      return;
+    }
+    const missingShot = (formData.cameras || []).some((camera) => (
+      (camera.detectionChecks || []).some((check) => (
+        (check.classes || []).some((item) => (
+          item.reaction === 'save_and_shoot'
+          && !(item.shoot?.water || item.shoot?.laser || item.shoot?.audio || item.shoot?.flash)
+        ))
+      ))
+    ));
+    if (missingShot) {
+      toast.error('Bei Speichern und schießen mindestens ein Schussmittel wählen');
       return;
     }
     const payload = { ...formData, deviceLayout: layout };
@@ -693,6 +923,12 @@ const Devices = () => {
         </DialogTitle>
         <form onSubmit={handleSubmit}>
           <DialogContent>
+            {layoutHasCameras(formData.deviceLayout) && !deviceHasCameraChecks() && (
+              <Alert severity="warning" sx={{ mb: 1.5 }}>
+                Kein Erkennungsmodell eingetragen. Der Monitor prüft das Bild nicht,
+                speichert nichts und schießt nicht.
+              </Alert>
+            )}
             <TextField
               autoFocus
               margin="dense"
@@ -790,8 +1026,11 @@ const Devices = () => {
               />
             </Box>
             <Box sx={{ mt: 2, p: 2, border: 1, borderColor: 'divider', borderRadius: 1 }}>
-              <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 'bold' }}>
+              <Typography variant="subtitle2" sx={{ mb: 0.5, fontWeight: 'bold' }}>
                 Schuss
+              </Typography>
+              <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
+                Geräteweit, auch bei Frost oder über Home Assistant. Aus sperrt das Mittel bei allen Modellen. Die Auswahl beim Modell bleibt erhalten und gilt wieder, sobald es oben wieder an ist.
               </Typography>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
                 <TextField
@@ -835,7 +1074,7 @@ const Devices = () => {
               />
               </Box>
               <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.5 }}>
-                Scharf: bei Erkennung schießen. Sicher: nur Detection speichern.
+                Scharf: schießen, wenn eine Klasse „Speichern und schießen“ sagt. Sicher: nur speichern.
               </Typography>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
               <FormControlLabel
@@ -1018,6 +1257,7 @@ const Devices = () => {
               </Stack>
               <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1.5 }}>
                 Genau eine Master-Kamera steuert Aim/FOV/Schuss.
+                Jede Kamera prüft ihr eigenes Bild mit den Modellen, die dort eingetragen sind.
                 Mit „Foto vor Vertreibung“ macht die Kamera nach dem Aim und vor dem Schuss ein Still.
                 „aktiv“ ist vorerst für alle Kameras fest an.
               </Typography>
@@ -1026,21 +1266,76 @@ const Devices = () => {
                 value={(formData.cameras || []).find((c) => c.role === 'master')?.id || ''}
                 onChange={(e) => setMasterCamera(e.target.value)}
               >
-                {(formData.cameras || []).map((cam, idx) => (
+                {(formData.cameras || []).map((cam) => {
+                  const cameraOpen = Boolean(expandedCameras[cam.id]);
+                  const cameraIp = cameraIpLabel(cam, formData);
+                  const typeTitle = CAMERA_TYPE_TITLES[cam.type] || cam.type || '';
+                  const camName = String(cam.name || '').trim();
+                  const cameraTitle = camName || typeTitle || 'Kamera';
+                  const showType = Boolean(typeTitle && camName && camName !== typeTitle);
+                  return (
                   <Card key={cam.id} variant="outlined" sx={{ mb: 1.5, p: 1.5 }}>
-                    <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }} flexWrap="wrap">
+                    <Stack
+                      direction="row"
+                      alignItems="center"
+                      spacing={1}
+                      sx={{ mb: cameraOpen ? 1 : 0, cursor: 'pointer' }}
+                      flexWrap="wrap"
+                      onClick={() => toggleCameraExpanded(cam.id)}
+                    >
+                      <IconButton
+                        size="small"
+                        aria-label={cameraOpen ? 'Kamera zuklappen' : 'Kamera aufklappen'}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggleCameraExpanded(cam.id);
+                        }}
+                        sx={{
+                          transform: cameraOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                          transition: 'transform 0.2s'
+                        }}
+                      >
+                        <ExpandMoreIcon fontSize="small" />
+                      </IconButton>
+                      <Chip
+                        size="small"
+                        label={cam.role === 'master' ? 'Master' : 'Slave'}
+                        color={cam.role === 'master' ? 'primary' : 'default'}
+                        variant={cam.role === 'master' ? 'filled' : 'outlined'}
+                      />
+                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                        {cameraTitle}
+                      </Typography>
+                      {showType && (
+                        <Typography variant="body2" color="text.secondary">
+                          {typeTitle}
+                        </Typography>
+                      )}
+                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                        {cameraIp || '—'}
+                      </Typography>
+                      <Box sx={{ flex: 1 }} />
+                      <IconButton
+                        size="small"
+                        color="error"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          removeCamera(cam.id);
+                        }}
+                        disabled={(formData.cameras || []).length <= 1}
+                        title="Kamera entfernen"
+                      >
+                        <DeleteIcon fontSize="small" />
+                      </IconButton>
+                    </Stack>
+
+                    <Collapse in={cameraOpen} timeout="auto" unmountOnExit>
+                    <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 0.5 }} flexWrap="wrap">
                       <FormControlLabel
                         value={cam.id}
                         control={<Radio size="small" />}
                         label="Master"
                       />
-                      <Chip
-                        size="small"
-                        color={cam.role === 'master' ? 'primary' : 'default'}
-                        label={cam.role === 'master' ? 'Master' : 'Slave'}
-                      />
-                      <Chip size="small" variant="outlined" label={`#${idx + 1}`} />
-                      <Box sx={{ flex: 1 }} />
                       <FormControlLabel
                         control={(
                           <Switch
@@ -1065,17 +1360,7 @@ const Devices = () => {
                         label="Foto vor Vertreibung"
                         title="Still nach Aim, bevor geschossen/vertrieben wird"
                       />
-                      <IconButton
-                        size="small"
-                        color="error"
-                        onClick={() => removeCamera(cam.id)}
-                        disabled={(formData.cameras || []).length <= 1}
-                        title="Kamera entfernen"
-                      >
-                        <DeleteIcon fontSize="small" />
-                      </IconButton>
                     </Stack>
-
                     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mb: 1 }}>
                       <TextField
                         size="small"
@@ -1089,16 +1374,18 @@ const Devices = () => {
                         <Select
                           label="Typ"
                           value={cam.type}
-                          onChange={(e) => updateCameraAt(cam.id, {
-                            type: e.target.value,
-                            useLocalImage: e.target.value === 'local'
-                          })}
+                          onChange={(e) => {
+                            const type = e.target.value;
+                            updateCameraAt(cam.id, {
+                              type,
+                              name: CAMERA_TYPE_TITLES[type] || cam.name,
+                              useLocalImage: type === 'local'
+                            });
+                          }}
                         >
-                          <MenuItem value="tapo">Tapo</MenuItem>
-                          <MenuItem value="raspberry-pi">Raspberry Pi</MenuItem>
-                          <MenuItem value="esp32-p4">ESP-P4 Cam</MenuItem>
-                          <MenuItem value="direct">RTSP direkt</MenuItem>
-                          <MenuItem value="local">Lokales Bild</MenuItem>
+                          {Object.entries(CAMERA_TYPE_TITLES).map(([value, label]) => (
+                            <MenuItem key={value} value={value}>{label}</MenuItem>
+                          ))}
                         </Select>
                       </FormControl>
                     </Stack>
@@ -1165,50 +1452,50 @@ const Devices = () => {
 
                     {cam.type === 'raspberry-pi' && (
                       <>
-                        <TextField
-                          margin="dense"
-                          size="small"
-                          label="PiCam IP / Hostname"
-                          fullWidth
-                          value={formData.deviceLayout === 'combined' && cam.role === 'master'
-                            ? (formData.taubenschiesser.ip || '')
-                            : (cam.raspberryPi?.ip || '')}
-                          onChange={(e) => updateCameraNested(cam.id, 'raspberryPi', { ip: e.target.value })}
-                          placeholder="PiCam oder 192.168.x.x"
-                          disabled={formData.deviceLayout === 'combined' && cam.role === 'master'}
-                          helperText={formData.deviceLayout === 'combined' && cam.role === 'master'
-                            ? 'IP kommt vom Geräte-Layout (ein Gerät)'
-                            : undefined}
-                        />
-                        <TextField
-                          margin="dense"
-                          size="small"
-                          label="Port"
-                          type="number"
-                          fullWidth
-                          value={cam.raspberryPi?.port ?? 8080}
-                          onChange={(e) => updateCameraNested(cam.id, 'raspberryPi', {
-                            port: parseInt(e.target.value, 10) || 8080
-                          })}
-                        />
-                        <TextField
-                          margin="dense"
-                          size="small"
-                          label="Bild-Endpoint"
-                          fullWidth
-                          value={cam.raspberryPi?.endpoint || '/image.jpg'}
-                          onChange={(e) => updateCameraNested(cam.id, 'raspberryPi', { endpoint: e.target.value })}
-                        />
-                        <TextField
-                          margin="dense"
-                          size="small"
-                          label="Stream-Endpoint"
-                          fullWidth
-                          value={cam.raspberryPi?.streamEndpoint || '/stream.mjpeg'}
-                          onChange={(e) => updateCameraNested(cam.id, 'raspberryPi', {
-                            streamEndpoint: e.target.value
-                          })}
-                        />
+                        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems="flex-start" sx={{ mb: 1 }}>
+                          <TextField
+                            size="small"
+                            label="PiCam IP / Hostname"
+                            fullWidth
+                            value={formData.deviceLayout === 'combined' && cam.role === 'master'
+                              ? (formData.taubenschiesser.ip || '')
+                              : (cam.raspberryPi?.ip || '')}
+                            onChange={(e) => updateCameraNested(cam.id, 'raspberryPi', { ip: e.target.value })}
+                            placeholder="PiCam oder 192.168.x.x"
+                            disabled={formData.deviceLayout === 'combined' && cam.role === 'master'}
+                            helperText={formData.deviceLayout === 'combined' && cam.role === 'master'
+                              ? 'IP kommt vom Geräte-Layout (ein Gerät)'
+                              : undefined}
+                          />
+                          <TextField
+                            size="small"
+                            label="Port"
+                            type="number"
+                            sx={{ width: { xs: '100%', sm: 120 }, flexShrink: 0 }}
+                            value={cam.raspberryPi?.port ?? 8080}
+                            onChange={(e) => updateCameraNested(cam.id, 'raspberryPi', {
+                              port: parseInt(e.target.value, 10) || 8080
+                            })}
+                          />
+                        </Stack>
+                        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mb: 1 }}>
+                          <TextField
+                            size="small"
+                            label="Bild-Endpoint"
+                            fullWidth
+                            value={cam.raspberryPi?.endpoint || '/image.jpg'}
+                            onChange={(e) => updateCameraNested(cam.id, 'raspberryPi', { endpoint: e.target.value })}
+                          />
+                          <TextField
+                            size="small"
+                            label="Stream-Endpoint"
+                            fullWidth
+                            value={cam.raspberryPi?.streamEndpoint || '/stream.mjpeg'}
+                            onChange={(e) => updateCameraNested(cam.id, 'raspberryPi', {
+                              streamEndpoint: e.target.value
+                            })}
+                          />
+                        </Stack>
                         <FormControlLabel
                           control={(
                             <Switch
@@ -1287,50 +1574,50 @@ const Devices = () => {
 
                     {cam.type === 'esp32-p4' && (
                       <>
-                        <TextField
-                          margin="dense"
-                          size="small"
-                          label="ESP-P4 IP / Hostname"
-                          fullWidth
-                          value={formData.deviceLayout === 'combined' && cam.role === 'master'
-                            ? (formData.taubenschiesser.ip || '')
-                            : (cam.esp32P4?.ip || '')}
-                          onChange={(e) => updateCameraNested(cam.id, 'esp32P4', { ip: e.target.value })}
-                          placeholder="ESP-P4 oder 192.168.x.x"
-                          disabled={formData.deviceLayout === 'combined' && cam.role === 'master'}
-                          helperText={formData.deviceLayout === 'combined' && cam.role === 'master'
-                            ? 'IP kommt vom Geräte-Layout (ein Gerät)'
-                            : undefined}
-                        />
-                        <TextField
-                          margin="dense"
-                          size="small"
-                          label="Port"
-                          type="number"
-                          fullWidth
-                          value={cam.esp32P4?.port ?? 8080}
-                          onChange={(e) => updateCameraNested(cam.id, 'esp32P4', {
-                            port: parseInt(e.target.value, 10) || 8080
-                          })}
-                        />
-                        <TextField
-                          margin="dense"
-                          size="small"
-                          label="Bild-Endpoint"
-                          fullWidth
-                          value={cam.esp32P4?.endpoint || '/image.jpg'}
-                          onChange={(e) => updateCameraNested(cam.id, 'esp32P4', { endpoint: e.target.value })}
-                        />
-                        <TextField
-                          margin="dense"
-                          size="small"
-                          label="Stream-Endpoint"
-                          fullWidth
-                          value={cam.esp32P4?.streamEndpoint || '/stream.mjpeg'}
-                          onChange={(e) => updateCameraNested(cam.id, 'esp32P4', {
-                            streamEndpoint: e.target.value
-                          })}
-                        />
+                        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems="flex-start" sx={{ mb: 1 }}>
+                          <TextField
+                            size="small"
+                            label="ESP-P4 IP / Hostname"
+                            fullWidth
+                            value={formData.deviceLayout === 'combined' && cam.role === 'master'
+                              ? (formData.taubenschiesser.ip || '')
+                              : (cam.esp32P4?.ip || '')}
+                            onChange={(e) => updateCameraNested(cam.id, 'esp32P4', { ip: e.target.value })}
+                            placeholder="ESP-P4 oder 192.168.x.x"
+                            disabled={formData.deviceLayout === 'combined' && cam.role === 'master'}
+                            helperText={formData.deviceLayout === 'combined' && cam.role === 'master'
+                              ? 'IP kommt vom Geräte-Layout (ein Gerät)'
+                              : undefined}
+                          />
+                          <TextField
+                            size="small"
+                            label="Port"
+                            type="number"
+                            sx={{ width: { xs: '100%', sm: 120 }, flexShrink: 0 }}
+                            value={cam.esp32P4?.port ?? 8080}
+                            onChange={(e) => updateCameraNested(cam.id, 'esp32P4', {
+                              port: parseInt(e.target.value, 10) || 8080
+                            })}
+                          />
+                        </Stack>
+                        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mb: 1 }}>
+                          <TextField
+                            size="small"
+                            label="Bild-Endpoint"
+                            fullWidth
+                            value={cam.esp32P4?.endpoint || '/image.jpg'}
+                            onChange={(e) => updateCameraNested(cam.id, 'esp32P4', { endpoint: e.target.value })}
+                          />
+                          <TextField
+                            size="small"
+                            label="Stream-Endpoint"
+                            fullWidth
+                            value={cam.esp32P4?.streamEndpoint || '/stream.mjpeg'}
+                            onChange={(e) => updateCameraNested(cam.id, 'esp32P4', {
+                              streamEndpoint: e.target.value
+                            })}
+                          />
+                        </Stack>
                         <FormControlLabel
                           control={(
                             <Switch
@@ -1342,30 +1629,6 @@ const Devices = () => {
                           )}
                           label="Bild um 180° drehen (flip)"
                         />
-                        <FormControlLabel
-                          control={(
-                            <Switch
-                              checked={!!cam.esp32P4?.parallelDetect}
-                              onChange={(e) => updateCameraNested(cam.id, 'esp32P4', {
-                                parallelDetect: e.target.checked
-                              })}
-                            />
-                          )}
-                          label="Parallel-Detect (Cloud + P4 /detect)"
-                        />
-                        {!!cam.esp32P4?.parallelDetect && (
-                          <FormControlLabel
-                            control={(
-                              <Switch
-                                checked={cam.esp32P4?.espOnlyShoot !== false}
-                                onChange={(e) => updateCameraNested(cam.id, 'esp32P4', {
-                                  espOnlyShoot: e.target.checked
-                                })}
-                              />
-                            )}
-                            label="Bei reiner Slave-Erkennung auch schießen"
-                          />
-                        )}
                         <TextField
                           margin="dense"
                           size="small"
@@ -1457,8 +1720,205 @@ const Devices = () => {
                         placeholder="/Users/name/Documents/test.jpg"
                       />
                     )}
+
+                    <Divider sx={{ my: 1.5 }} />
+                    <Typography variant="subtitle2" sx={{ mb: 0.5 }}>Erkennung</Typography>
+                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
+                      Modelle prüfen das Bild dieser Kamera. Geschossen wird nur, wenn das Modell,
+                      das die Klasse gefunden hat, „Speichern und schießen“ erlaubt, und nur mit den Mitteln,
+                      die dort angehakt sind. Ohne Modell wird dieses Bild nicht geprüft.
+                    </Typography>
+                    <Stack direction="row" spacing={1} sx={{ mb: 1.5 }}>
+                      <FormControl size="small" fullWidth>
+                        <InputLabel>Modell</InputLabel>
+                        <Select
+                          label="Modell"
+                          value={modelToAdd[cam.id] || ''}
+                          onChange={(e) => setModelToAdd((prev) => ({ ...prev, [cam.id]: e.target.value }))}
+                        >
+                          {catalogModels.map((model) => (
+                            <MenuItem key={model.id} value={model.id} sx={{ alignItems: 'flex-start', whiteSpace: 'normal' }}>
+                              <Box>
+                                <Typography variant="body2">
+                                  {model.name || model.id}
+                                  {model.role === 'live' || model.isLiveFile ? ' · Produktiv' : ''}
+                                  {model.role === 'esp' ? ' · ESP' : ''}
+                                </Typography>
+                                {model.role === 'esp' && espModelDetail(model) && (
+                                  <Typography variant="caption" color="text.secondary" display="block">
+                                    {espModelDetail(model)}
+                                  </Typography>
+                                )}
+                              </Box>
+                            </MenuItem>
+                          ))}
+                        </Select>
+                      </FormControl>
+                      <Button variant="outlined" onClick={() => addDetectionModel(cam.id)} disabled={!modelToAdd[cam.id]}>
+                        Hinzufügen
+                      </Button>
+                    </Stack>
+                    {(cam.detectionChecks || []).map((check) => {
+                      const model = catalogModel(check.modelId);
+                      const classNames = model?.classes?.length
+                        ? model.classes
+                        : (check.classes || []).map((item) => item.name);
+                      const hosts = model?.hosts || [];
+                      return (
+                        <Card key={check.modelId} variant="outlined" sx={{ mb: 1.5, p: 1.5 }}>
+                          <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
+                            <Typography variant="body2" sx={{ fontWeight: 600, flex: 1 }}>
+                              {model?.name || check.modelId}
+                            </Typography>
+                            {(model?.role === 'live' || model?.isLiveFile) && (
+                              <Chip size="small" color="primary" label="Produktiv" />
+                            )}
+                            <IconButton
+                              size="small"
+                              color="error"
+                              onClick={() => updateCameraAt(cam.id, {
+                                detectionChecks: (cam.detectionChecks || []).filter((item) => item.modelId !== check.modelId)
+                              })}
+                              title="Modell entfernen"
+                            >
+                              <DeleteIcon fontSize="small" />
+                            </IconButton>
+                          </Stack>
+                          {model?.role === 'esp' && espModelDetail(model) && (
+                            <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
+                              {espModelDetail({
+                                ...model,
+                                hosts: check.hostIp
+                                  ? [{ ip: check.hostIp }]
+                                  : model.hosts
+                              })}
+                            </Typography>
+                          )}
+                          {(model?.role === 'esp' || hosts.length > 0) && (
+                            <FormControl size="small" fullWidth sx={{ mb: 1 }}>
+                              <InputLabel>ESP-IP</InputLabel>
+                              <Select
+                                label="ESP-IP"
+                                value={check.hostIp ? `${check.hostIp}:${check.hostPort || 8080}` : ''}
+                                onChange={(e) => {
+                                  const [hostIp, port] = String(e.target.value).split(':');
+                                  updateDetectionCheck(cam.id, check.modelId, {
+                                    hostIp,
+                                    hostPort: Number(port) || 8080
+                                  });
+                                }}
+                              >
+                                {hosts.map((host) => (
+                                  <MenuItem key={`${host.ip}:${host.port || 8080}`} value={`${host.ip}:${host.port || 8080}`}>
+                                    {host.ip}:{host.port || 8080}
+                                  </MenuItem>
+                                ))}
+                              </Select>
+                            </FormControl>
+                          )}
+                          {(classNames.length <= 8 ? classNames : (check.classes || []).map((item) => item.name)).map((name) => {
+                            const current = (check.classes || []).find((item) => item.name === name);
+                            return (
+                              <React.Fragment key={name}>
+                                <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+                                  <FormControlLabel
+                                    sx={{ flex: 1, mr: 0 }}
+                                    control={(
+                                      <Checkbox
+                                        size="small"
+                                        checked={!!current}
+                                        onChange={(e) => {
+                                          const next = (check.classes || []).filter((item) => item.name !== name);
+                                          if (e.target.checked) {
+                                            const reaction = defaultClassReaction(name);
+                                            next.push(reaction === 'save_and_shoot'
+                                              ? { name, reaction, shoot: defaultShootForDevice() }
+                                              : { name, reaction });
+                                          }
+                                          updateDetectionCheck(cam.id, check.modelId, { classes: next });
+                                        }}
+                                      />
+                                    )}
+                                    label={name}
+                                  />
+                                  <FormControl size="small" sx={{ minWidth: 190 }} disabled={!current}>
+                                    <Select
+                                      value={current?.reaction || 'save'}
+                                      onChange={(e) => updateDetectionCheck(cam.id, check.modelId, {
+                                        classes: (check.classes || []).map((item) => {
+                                          if (item.name !== name) return item;
+                                          const reaction = e.target.value;
+                                          return reaction === 'save_and_shoot'
+                                            ? { ...item, reaction, shoot: item.shoot || defaultShootForDevice() }
+                                            : { name: item.name, reaction };
+                                        })
+                                      })}
+                                    >
+                                      <MenuItem value="save">Speichern</MenuItem>
+                                      <MenuItem value="save_and_shoot">Speichern und schießen</MenuItem>
+                                    </Select>
+                                  </FormControl>
+                                </Stack>
+                                {current?.reaction === 'save_and_shoot' && (
+                                  <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ mb: 1, pl: 4 }}>
+                                    {deviceShootCaps().map((item) => (
+                                      <FormControlLabel
+                                        key={item.key}
+                                        disabled={!item.enabled}
+                                        control={(
+                                          <Checkbox
+                                            size="small"
+                                            disabled={!item.enabled}
+                                            checked={item.enabled && !!current.shoot?.[item.key]}
+                                            onChange={(e) => updateDetectionCheck(cam.id, check.modelId, {
+                                              classes: (check.classes || []).map((entry) => (
+                                                entry.name === name
+                                                  ? { ...entry, shoot: { ...(entry.shoot || {}), [item.key]: e.target.checked } }
+                                                  : entry
+                                              ))
+                                            })}
+                                          />
+                                        )}
+                                        label={item.label}
+                                      />
+                                    ))}
+                                  </Stack>
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
+                          {classNames.length > 8 && (
+                            <FormControl size="small" fullWidth>
+                              <InputLabel>Klasse hinzufügen</InputLabel>
+                              <Select
+                                label="Klasse hinzufügen"
+                                value=""
+                                onChange={(e) => {
+                                  const name = e.target.value;
+                                  if (!name || (check.classes || []).some((item) => item.name === name)) return;
+                                  const reaction = defaultClassReaction(name);
+                                  updateDetectionCheck(cam.id, check.modelId, {
+                                    classes: [...(check.classes || []), reaction === 'save_and_shoot'
+                                      ? { name, reaction, shoot: defaultShootForDevice() }
+                                      : { name, reaction }]
+                                  });
+                                }}
+                              >
+                                {classNames
+                                  .filter((name) => !(check.classes || []).some((item) => item.name === name))
+                                  .map((name) => (
+                                    <MenuItem key={name} value={name}>{name}</MenuItem>
+                                  ))}
+                              </Select>
+                            </FormControl>
+                          )}
+                        </Card>
+                      );
+                    })}
+                    </Collapse>
                   </Card>
-                ))}
+                  );
+                })}
               </RadioGroup>
               <Divider sx={{ my: 1 }} />
             </Box>

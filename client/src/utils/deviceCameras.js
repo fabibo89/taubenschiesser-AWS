@@ -36,10 +36,7 @@ export function defaultRaspberryPi() {
 
 export function defaultEsp32P4() {
   return {
-    ...defaultHttpStill(),
-    parallelDetect: false,
-    espOnlyShoot: true,
-    detectEndpoint: '/detect'
+    ...defaultHttpStill()
   };
 }
 
@@ -70,6 +67,7 @@ export function createCameraEntry(type = 'tapo', role = 'slave', name = '') {
     role,
     enabled: true,
     photoBeforeDeterrence: false,
+    detectionChecks: [],
     tapo: defaultTapo(),
     raspberryPi: defaultRaspberryPi(),
     esp32P4: defaultEsp32P4(),

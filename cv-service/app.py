@@ -1,4 +1,5 @@
-from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi import FastAPI, File, UploadFile, HTTPException, Form
+import threading
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -41,6 +42,8 @@ app.add_middleware(
 yolov8_detector = None
 rekognition_client = None
 _cv_loaded_model_path = None  # set when YOLO model is loaded, used for display name (size)
+_model_detectors = {}
+_model_detector_locks = {}
 
 def _normalize_cv_service(value):
     """Normalize CV_SERVICE: 'yolov8' is alias for 'yolo' (local ONNX)."""
@@ -644,6 +647,115 @@ async def detect_birds_optimized(file: UploadFile = File(...)):
     except Exception as e:
         print(f"Error in detect_birds_optimized: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+def _cv_models_dir():
+    env_dir = os.getenv('MODELS_DIR')
+    if env_dir:
+        return env_dir
+    loaded = _cv_loaded_model_path or os.getenv('MODEL_PATH', '../models/yolo26m.onnx')
+    if not os.path.isabs(loaded):
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        loaded = os.path.abspath(os.path.join(script_dir, loaded))
+    return os.path.dirname(loaded)
+
+
+def _safe_onnx_name(filename):
+    base = os.path.basename(str(filename or ''))
+    if not base.lower().endswith('.onnx'):
+        return None
+    allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-')
+    if not base or any(ch not in allowed for ch in base):
+        return None
+    return base
+
+
+def _detector_for_model(model_file):
+    safe = _safe_onnx_name(model_file)
+    if not safe:
+        raise HTTPException(status_code=400, detail='Ungültiger Modellname')
+    path = os.path.join(_cv_models_dir(), safe)
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail=f'Modelldatei fehlt: {safe}')
+    if path not in _model_detectors:
+        _model_detectors[path] = YOLOv8(
+            path,
+            conf_thres=YOLO_CONFIDENCE_THRESHOLD,
+            iou_thres=YOLO_IOU_THRESHOLD,
+        )
+        _model_detector_locks[path] = threading.Lock()
+    return path, _model_detectors[path], _model_detector_locks[path]
+
+
+def _parse_json_list(raw):
+    if raw is None or raw == '':
+        return None
+    if isinstance(raw, list):
+        return raw
+    try:
+        value = json.loads(raw)
+    except Exception:
+        return None
+    return value if isinstance(value, list) else None
+
+
+@app.post("/detect_model")
+async def detect_model(
+    file: UploadFile = File(...),
+    model_file: str = Form(''),
+    class_names: str = Form(''),
+    classes: str = Form(''),
+):
+    """Run one catalog ONNX model and return the requested classes."""
+    path, detector, lock = _detector_for_model(model_file)
+    image = load_image_from_file(file)
+    if image is None:
+        raise HTTPException(status_code=400, detail="Invalid image format")
+
+    names = _parse_json_list(class_names) or list(utils.class_names)
+    wanted = _parse_json_list(classes)
+    wanted_keys = None
+    if wanted is not None:
+        wanted_keys = {str(name).strip().lower() for name in wanted if str(name).strip()}
+
+    start_time = time.time()
+    with lock:
+        boxes, scores, class_ids = detector(image)
+
+    detections = []
+    for box, score, class_id in zip(boxes, scores, class_ids):
+        idx = int(class_id)
+        class_name = names[idx] if 0 <= idx < len(names) else f"class_{idx}"
+        if wanted_keys is not None and str(class_name).strip().lower() not in wanted_keys:
+            continue
+        x1, y1, x2, y2 = box.astype(int)
+        detections.append({
+            "class": class_name,
+            "confidence": float(score),
+            "position": {
+                "center_x": float((x1 + x2) / 2),
+                "center_y": float((y1 + y2) / 2),
+                "width": float(x2 - x1),
+                "height": float(y2 - y1)
+            },
+            "bbox": {
+                "x": float(x1),
+                "y": float(y1),
+                "width": float(x2 - x1),
+                "height": float(y2 - y1)
+            }
+        })
+
+    return {
+        "success": True,
+        "detections": detections,
+        "bird_count": len(detections),
+        "birds_found": len(detections) > 0,
+        "confidence_level": max([d["confidence"] for d in detections]) if detections else 0.0,
+        "processing_time": round((time.time() - start_time) * 1000),
+        "model_file": os.path.basename(path),
+        "service": os.path.basename(path)
+    }
+
 
 # Request models
 class CaptureFrameRequest(BaseModel):

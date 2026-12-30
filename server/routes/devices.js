@@ -13,6 +13,7 @@ const panoramaScanImages = require('../utils/panoramaScanImages');
 const panoramaScanResults = require('../utils/panoramaScanResults');
 const { syncDeviceCameras } = require('../utils/deviceCameras');
 const { normalizeDeviceLayout, normalizeLayout, hasMotion, hasCameras } = require('../utils/deviceLayout');
+const { normalizeCameraDetectionChecks, attachCameraDetectionChecks } = require('../utils/detectionChecks');
 const { removeDetectionsAndImages } = require('../utils/detectionImageStore');
 
 const router = express.Router();
@@ -163,6 +164,7 @@ router.get('/', authenticateToken, async (req, res) => {
         yesterday: deviceCounts[yesterdayStr] || 0
       };
       deviceObj.unclassifiedTotal = unclassifiedTotalMap[device._id.toString()] || 0;
+      attachCameraDetectionChecks(deviceObj);
 
       deviceTelemetryCache.attachToDevice(deviceObj);
       
@@ -190,6 +192,7 @@ router.get('/:id', authenticateToken, async (req, res) => {
     
     const deviceObj = device.toObject();
     deviceObj.status = device.getOverallStatus(); // Dynamisch berechnen
+    attachCameraDetectionChecks(deviceObj);
     deviceTelemetryCache.attachToDevice(deviceObj);
     // Route coordinate images live in a separate collection; re-attach them so
     // clients that read coordinates[i].image keep working.
@@ -232,6 +235,7 @@ router.post('/', authenticateToken, [
       location,
       camera,
       cameras: Array.isArray(cameras) ? cameras : undefined,
+      detectionChecks: [],
       taubenschiesser,
       monitorArmed: req.body.monitorArmed === true,
       owner: req.user.userId
@@ -239,11 +243,19 @@ router.post('/', authenticateToken, [
 
     normalizeDeviceLayout(device);
     syncDeviceCameras(device);
+    device.cameras = normalizeCameraDetectionChecks(
+      device.cameras,
+      device.taubenschiesser,
+      req.body.detectionChecks
+    );
+    device.detectionChecks = [];
     await device.save();
-    res.status(201).json(device);
+    const created = device.toObject();
+    attachCameraDetectionChecks(created);
+    res.status(201).json(created);
   } catch (error) {
     logger.error('Create device error:', error);
-    res.status(500).json({ error: 'Server error' });
+    res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'Server error' });
   }
 });
 
@@ -261,7 +273,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
     if (!device) {
       return res.status(404).json({ error: 'Device not found' });
     }
-    
+
     // Update device fields, including nested objects
     Object.keys(req.body).forEach(key => {
       if (key === 'taubenschiesser' && req.body[key]) {
@@ -278,6 +290,8 @@ router.put('/:id', authenticateToken, async (req, res) => {
         };
       } else if (key === 'cameras' && Array.isArray(req.body[key])) {
         device.cameras = req.body[key];
+      } else if (key === 'detectionChecks') {
+        // Normalized after taubenschiesser merge so shot means follow device capabilities.
       } else if (key === 'location' && req.body[key]) {
         // Merge location object to preserve existing fields
         device.location = {
@@ -304,6 +318,18 @@ router.put('/:id', authenticateToken, async (req, res) => {
 
     normalizeDeviceLayout(device);
     syncDeviceCameras(device);
+    if (
+      Object.prototype.hasOwnProperty.call(req.body, 'cameras')
+      || Object.prototype.hasOwnProperty.call(req.body, 'detectionChecks')
+    ) {
+      device.cameras = normalizeCameraDetectionChecks(
+        device.cameras,
+        device.taubenschiesser,
+        req.body.detectionChecks
+      );
+      device.detectionChecks = [];
+      device.markModified('cameras');
+    }
     
     // Keep coordinate images in the RouteImage collection, not the device doc.
     await routeImages.persistAndStripCoordinateImages(device._id, device.actions?.route?.coordinates || []);
@@ -312,12 +338,13 @@ router.put('/:id', authenticateToken, async (req, res) => {
     
     const deviceObj = device.toObject();
     deviceObj.status = device.getOverallStatus(); // Dynamisch berechnen
+    attachCameraDetectionChecks(deviceObj);
     await routeImages.attachRouteImages(deviceObj);
     
     res.json(deviceObj);
   } catch (error) {
     logger.error('Update device error:', error);
-    res.status(500).json({ error: 'Server error' });
+    res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'Server error' });
   }
 });
 

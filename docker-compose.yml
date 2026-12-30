@@ -32,10 +32,12 @@ services:
       CLIENT_URL: http://localhost:3000
       CV_SERVICE_URL: http://cv-service:8000
       DETECTION_IMAGE_DIR: /data/detection-images
+      MODELS_DIR: /models
     ports:
       - "5001:5000"
     volumes:
       - ./data/detection-images:/data/detection-images
+      - ./models:/models
     depends_on:
       - mongodb
       - cv-service

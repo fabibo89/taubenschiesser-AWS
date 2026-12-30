@@ -229,27 +229,6 @@ const deviceSchema = new mongoose.Schema({
         type: String,
         default: '640'
       },
-      /**
-       * Live monitor: also POST analysis JPEG to this P4 `/detect`.
-       * Cloud YOLO stays master for save/shoot; if only P4 sees birds, save (+ optional shoot).
-       * Both sides are stored on the detection (esp_parallel + detection_authority).
-       */
-      parallelDetect: {
-        type: Boolean,
-        default: false
-      },
-      /**
-       * When only the P4 (slave) finds birds, allow monitor shoot if armed.
-       * false = save detection only (shadow / compare). Default true = previous behaviour.
-       */
-      espOnlyShoot: {
-        type: Boolean,
-        default: true
-      },
-      detectEndpoint: {
-        type: String,
-        default: '/detect'
-      }
     },
     // For direct RTSP or other cameras
     directUrl: String,
@@ -381,32 +360,55 @@ const deviceSchema = new mongoose.Schema({
         type: String,
         default: '640'
       },
-      /**
-       * Live monitor: also POST analysis JPEG to this P4 `/detect`.
-       * Cloud YOLO stays master; P4-only hits save (+ optional shoot). Both stored on detection.
-       */
-      parallelDetect: {
-        type: Boolean,
-        default: false
-      },
-      /**
-       * When only the P4 finds birds, allow shoot if armed. false = save only.
-       */
-      espOnlyShoot: {
-        type: Boolean,
-        default: true
-      },
-      detectEndpoint: {
-        type: String,
-        default: '/detect'
-      }
     },
     directUrl: String,
     useLocalImage: {
       type: Boolean,
       default: false
     },
-    localImagePath: String
+    localImagePath: String,
+    detectionChecks: [{
+      modelId: { type: String, required: true },
+      hostIp: String,
+      hostPort: { type: Number, default: 8080 },
+      classes: [{
+        name: { type: String, required: true },
+        reaction: {
+          type: String,
+          enum: ['save', 'save_and_shoot'],
+          default: 'save'
+        },
+        shoot: {
+          water: Boolean,
+          laser: Boolean,
+          audio: Boolean,
+          flash: Boolean
+        }
+      }]
+    }]
+  }],
+  /**
+   * Legacy device-wide checks. New saves store checks on each camera.
+   * If cameras have none, these still apply to the master camera.
+   */
+  detectionChecks: [{
+    modelId: { type: String, required: true },
+    hostIp: String,
+    hostPort: { type: Number, default: 8080 },
+    classes: [{
+      name: { type: String, required: true },
+      reaction: {
+        type: String,
+        enum: ['save', 'save_and_shoot'],
+        default: 'save'
+      },
+      shoot: {
+        water: Boolean,
+        laser: Boolean,
+        audio: Boolean,
+        flash: Boolean
+      }
+    }]
   }],
   // Route Configuration
   actions: {

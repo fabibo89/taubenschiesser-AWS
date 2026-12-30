@@ -834,7 +834,7 @@ export default function NegativeDupesReview({
 
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
                   {formatCurrentMeta(currentDet, {
-                    imageField: active.imageField || 'image',
+                    imageField: active?.imageField || activeSub?.imageField || 'image',
                     boxes: currentDet?.boxes || [],
                     modeLabel
                   })}
@@ -976,7 +976,7 @@ export default function NegativeDupesReview({
   );
 }
 
-/** Step 6: classic hash, per-box hash, and same pose + same boxes. */
+/** Classic hash and per-box hash review for „keine Taube“ duplicates. */
 export function NegativeDupesTabs({ enabled = true, onChanged }) {
   const [subTab, setSubTab] = useState(0);
   return (
@@ -988,20 +988,10 @@ export function NegativeDupesTabs({ enabled = true, onChanged }) {
         variant="scrollable"
         scrollButtons="auto"
       >
-        <Tab label="Gleiche Position" />
         <Tab label="Klassisch" />
         <Tab label="Box-Objekte" />
       </Tabs>
       {subTab === 0 ? (
-        <>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-            Nach Kameraposition (1°). Darunter die Box-Gruppen, darunter Bilder, die sich ähnlich sind.
-            Nur „keine Taube“. Zu weit bleibt eine Taube und erscheint hier nicht.
-          </Typography>
-          <NegativeDupesReview variant="position" enabled={enabled} onChanged={onChanged} />
-        </>
-      ) : null}
-      {subTab === 1 ? (
         <>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
             Ursprüngliche Regel: ähnlich · Detection, strikt export-negativ, 1 Hash pro Doc — volle Historie.
@@ -1009,7 +999,7 @@ export function NegativeDupesTabs({ enabled = true, onChanged }) {
           <NegativeDupesReview variant="classic" enabled={enabled} onChanged={onChanged} />
         </>
       ) : null}
-      {subTab === 2 ? (
+      {subTab === 1 ? (
         <>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
             Aktuell: jede Finding-Box einzeln (aHash), volle Historie, auch mit unreviewed Zweit-Box.

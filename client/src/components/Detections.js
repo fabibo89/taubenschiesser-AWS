@@ -39,6 +39,7 @@ import {
   ExpandMore as ExpandMoreIcon
 } from '@mui/icons-material';
 import { DataGrid } from '@mui/x-data-grid';
+import NegativeDupesReview from './NegativeDupesReview';
 import {
   birdReviewStatus,
   docClassOf,
@@ -440,6 +441,7 @@ const Detections = () => {
   const imageByDetectionIdRef = useRef({});
   imageByDetectionIdRef.current = imageByDetectionId;
 
+  const [negativeDupesOpen, setNegativeDupesOpen] = useState(false);
   const [dupDialogOpen, setDupDialogOpen] = useState(false);
   const [dupWindowMinutes, setDupWindowMinutes] = useState(5);
   const [dupLoading, setDupLoading] = useState(false);
@@ -1122,6 +1124,15 @@ const Detections = () => {
                 Duplikate prüfen
               </Button>
             </Grid>
+            <Grid item xs={12} sm={6} md={3}>
+              <Button
+                variant="outlined"
+                onClick={() => setNegativeDupesOpen(true)}
+                fullWidth
+              >
+                Gleiche Position
+              </Button>
+            </Grid>
             {/* Classification Status Filter Buttons */}
             <Grid item xs={12}>
               <Box display="flex" gap={1} flexWrap="wrap">
@@ -1284,6 +1295,31 @@ const Detections = () => {
         onDeleted={handleDetailDeleted}
         onUpdated={handleDetailUpdated}
       />
+
+      <Dialog
+        open={negativeDupesOpen}
+        onClose={() => setNegativeDupesOpen(false)}
+        maxWidth="lg"
+        fullWidth
+      >
+        <DialogTitle>Gleiche Position</DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+            Nach Kameraposition (1°). Darunter die Box-Gruppen, darunter Bilder, die sich ähnlich sind.
+            Nur „keine Taube“. Zu weit bleibt eine Taube und erscheint hier nicht.
+          </Typography>
+          {negativeDupesOpen ? (
+            <NegativeDupesReview
+              variant="position"
+              enabled
+              onChanged={fetchDetections}
+            />
+          ) : null}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setNegativeDupesOpen(false)}>Schließen</Button>
+        </DialogActions>
+      </Dialog>
 
       {/* Duplicate cleanup dialog (dry-run + delete) */}
       <Dialog

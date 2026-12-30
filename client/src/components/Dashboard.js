@@ -41,6 +41,15 @@ import axios from 'axios';
 import Chart from 'react-apexcharts';
 import { formatWaitChipLine } from '../utils/waitDisplay';
 
+function deviceHasDetectionModel(device) {
+  if (Array.isArray(device?.detectionChecks) && device.detectionChecks.length > 0) return true;
+  return (device?.cameras || []).some((camera) => (
+    Array.isArray(camera?.detectionChecks) && camera.detectionChecks.length > 0
+  ));
+}
+
+const DETECTION_MODEL_WARNING = 'Kein Erkennungsmodell eingetragen. Der Monitor prüft das Bild nicht, speichert nichts und schießt nicht.';
+
 const SHOOT_MODALITIES = [
   { key: 'water', label: 'Wasser', color: '#0288d1', Icon: WaterDropIcon, enabled: (ts) => ts.shootUseWater !== false },
   { key: 'laser', label: 'Laser', color: '#2e7d32', Icon: LaserIcon, enabled: (ts) => ts.shootUseLaser !== false },
@@ -497,6 +506,12 @@ const DeviceCard = React.memo(({
         </Box>
 
         <ShootStatusIcons device={device} />
+
+        {!deviceHasDetectionModel(device) && (
+          <Alert severity="warning" sx={{ mb: 2, py: 0.5 }}>
+            {DETECTION_MODEL_WARNING}
+          </Alert>
+        )}
 
         {device.liveTelemetry?.watertank === false && (
           <Alert severity="error" sx={{ mb: 2, py: 0.5 }}>
@@ -1586,6 +1601,13 @@ const Dashboard = () => {
       {!connected && (
         <Alert severity="warning" sx={{ mb: 2 }}>
           Verbindung zum Server unterbrochen. Echtzeit-Updates sind nicht verfügbar.
+        </Alert>
+      )}
+      {devices.some((device) => !deviceHasDetectionModel(device)) && (
+        <Alert severity="warning" sx={{ mb: 2 }}>
+          {devices.filter((device) => !deviceHasDetectionModel(device)).map((device) => device.name).join(', ')}
+          {': '}
+          {DETECTION_MODEL_WARNING}
         </Alert>
       )}
       
