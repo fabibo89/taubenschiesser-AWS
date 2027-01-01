@@ -1930,6 +1930,30 @@ class HardwareMonitor:
             cv_result['confidence_level'] = 0.0
         return cv_result
 
+    def _model_check_record(self, run: Dict, camera: Optional[Dict]) -> Dict:
+        check = run.get('check') if isinstance(run.get('check'), dict) else {}
+        cam = camera if isinstance(camera, dict) else {}
+        return {
+            'modelId': check.get('modelId'),
+            'name': check.get('name') or check.get('modelId'),
+            'runtime': check.get('runtime'),
+            'cameraId': cam.get('id') or check.get('cameraId'),
+            'cameraName': cam.get('name') or cam.get('type'),
+            'cameraType': (cam.get('type') or '').lower() or None,
+            'ok': bool(run.get('ok')),
+            'error': run.get('error'),
+            'processingTime': int(run.get('processing_time_ms') or 0),
+            'detections': run.get('detections') or [],
+        }
+
+    def _camera_for_source(self, device: Dict, camera_source: str) -> Optional[Dict]:
+        cameras = device.get('cameras') if isinstance(device.get('cameras'), list) else []
+        source = (camera_source or '').lower()
+        for cam in cameras:
+            if isinstance(cam, dict) and (cam.get('type') or '').lower() == source:
+                return cam
+        return next((cam for cam in cameras if isinstance(cam, dict) and cam.get('role') == 'master'), None)
+
     def _configured_checks(self, device: Dict) -> List[Dict]:
         found = []
         for cam, checks in self._detection_cameras(device):
@@ -2124,6 +2148,8 @@ class HardwareMonitor:
     ):
         taub = device.get('taubenschiesser') if isinstance(device.get('taubenschiesser'), dict) else {}
         device_ip = taub.get('ip')
+        if camera is None:
+            camera = self._camera_for_source(device, camera_source)
         checks = await self._resolved_checks(device, checks)
         model_w, model_h = await self.get_model_input_size()
         saved_h, saved_w = zoomed_frame.shape[:2]
@@ -2134,20 +2160,34 @@ class HardwareMonitor:
 
         async def run_one(check: Dict) -> Dict:
             label = check.get('name') or check.get('modelId')
+            started = time.monotonic()
+
+            def elapsed_ms() -> int:
+                return int((time.monotonic() - started) * 1000)
+
             try:
                 if check.get('runtime') == 'esp-p4':
                     result = await self._run_configured_esp(check, jpeg_bytes)
                     if not result.get('ok'):
-                        logger.warning(f"ESP-Modell {label} @ {check.get('hostIp')}: {result.get('error')}")
-                        return {'check': check, 'ok': False, 'detections': [], 'error': result.get('error')}
+                        logger.warning(
+                            f"ESP-Modell {label} @ {check.get('hostIp')}: {result.get('error')} "
+                            f"({elapsed_ms()} ms)"
+                        )
+                        return {
+                            'check': check, 'ok': False, 'detections': [],
+                            'error': result.get('error'), 'processing_time_ms': elapsed_ms(),
+                        }
                     detections = self._esp_birds_to_detections(
                         result, sent_w, sent_h, saved_w, saved_h, camera_source
                     )
                 else:
                     result = await self._run_configured_cloud(check, jpeg_bytes)
                     if not result.get('ok'):
-                        logger.warning(f"Cloud-Modell {label}: {result.get('error')}")
-                        return {'check': check, 'ok': False, 'detections': [], 'error': result.get('error')}
+                        logger.warning(f"Cloud-Modell {label}: {result.get('error')} ({elapsed_ms()} ms)")
+                        return {
+                            'check': check, 'ok': False, 'detections': [],
+                            'error': result.get('error'), 'processing_time_ms': elapsed_ms(),
+                        }
                     detections = result.get('detections') or []
                     self._scale_detections_to_saved(detections, sent_w, sent_h, saved_w, saved_h)
                 kept = []
@@ -2174,12 +2214,18 @@ class HardwareMonitor:
                     kept.append(det)
                 logger.info(
                     f"Modell {label}: {len(kept)} Treffer "
-                    f"({', '.join(sorted({d.get('class') for d in kept})) or 'keine'})"
+                    f"({', '.join(sorted({d.get('class') for d in kept})) or 'keine'}, {elapsed_ms()} ms)"
                 )
-                return {'check': check, 'ok': True, 'detections': kept}
+                return {
+                    'check': check, 'ok': True, 'detections': kept,
+                    'processing_time_ms': elapsed_ms(),
+                }
             except Exception as exc:
-                logger.warning(f"Modell {label} fehlgeschlagen: {exc}")
-                return {'check': check, 'ok': False, 'detections': [], 'error': str(exc)}
+                logger.warning(f"Modell {label} fehlgeschlagen: {exc} ({elapsed_ms()} ms)")
+                return {
+                    'check': check, 'ok': False, 'detections': [],
+                    'error': str(exc), 'processing_time_ms': elapsed_ms(),
+                }
 
         runs = await asyncio.gather(*[run_one(check) for check in checks])
         detections = []
@@ -2216,6 +2262,18 @@ class HardwareMonitor:
         detections = save_result.get('detections') or []
         save_result['birds_found'] = len(detections) > 0
         save_result['bird_count'] = len(detections)
+        for run in runs:
+            run_result = self._apply_ignore_zones_to_result(
+                device,
+                {'detections': run.get('detections') or []},
+                original_frame,
+                zoomed_frame,
+            )
+            run['detections'] = (run_result or {}).get('detections') or []
+        model_checks = [self._model_check_record(run, camera) for run in runs]
+        run_times = [int(item.get('processingTime') or 0) for item in model_checks]
+        save_result['processing_time'] = max(run_times) if run_times else 0
+        save_result['model_checks'] = model_checks
 
         target = None
         if detections:
@@ -2273,6 +2331,7 @@ class HardwareMonitor:
                 'will_shoot': False,
                 'authority': authority,
                 'esp_parallel': esp_parallel,
+                'model_checks': model_checks,
                 'save_result': save_result,
             }
 
@@ -2297,6 +2356,7 @@ class HardwareMonitor:
             'will_shoot': will_shoot,
             'authority': authority,
             'esp_parallel': esp_parallel,
+            'model_checks': model_checks,
             'save_result': save_result,
         }
         if not persist:
@@ -2315,6 +2375,8 @@ class HardwareMonitor:
             shot_fired=will_shoot,
             detection_authority=authority,
             esp_parallel=esp_parallel or None,
+            model_checks=model_checks,
+            camera=camera,
         )
         if will_shoot and shoot_target:
             await self.trigger_shoot(device, target_bird=shoot_target, detection_id=detection_id)
@@ -2378,6 +2440,7 @@ class HardwareMonitor:
         all_detections = []
         shoot_pool = []
         esp_parallel = []
+        model_checks = []
         for item in camera_results:
             result = item['result']
             all_detections.extend(result.get('detections') or [])
@@ -2386,6 +2449,7 @@ class HardwareMonitor:
                 if det.get('reaction') == 'save_and_shoot'
             ])
             esp_parallel.extend(result.get('esp_parallel') or [])
+            model_checks.extend(result.get('model_checks') or [])
 
         shoot_target = max(shoot_pool, key=lambda d: float(d.get('confidence') or 0)) if shoot_pool else None
         shoot_means = self._shoot_means(shoot_target, taub) if shoot_target else {}
@@ -2432,7 +2496,9 @@ class HardwareMonitor:
                     'model': {'name': ', '.join(sorted({d.get('source_model') for d in dets if d.get('source_model')})) or 'Erkennung', 'version': '1.0.0'},
                     'detections': dets,
                     'imageInfo': {'width': int(frame.shape[1]), 'height': int(frame.shape[0])},
-                    'processingTime': 0,
+                    'processingTime': max(
+                        [int(check.get('processingTime') or 0) for check in (item['result'].get('model_checks') or [])] or [0]
+                    ),
                 },
             })
 
@@ -2455,12 +2521,14 @@ class HardwareMonitor:
                 'capturedAt': datetime.now().isoformat(),
             })
 
+        run_times = [int(check.get('processingTime') or 0) for check in model_checks]
         save_result = {
             'detections': primary_dets,
             'bird_count': len(primary_dets),
             'birds_found': len(all_detections) > 0,
             'confidence_level': max([float(d.get('confidence') or 0) for d in primary_dets]) if primary_dets else 0.0,
-            'processing_time': 0,
+            'processing_time': max(run_times) if run_times else 0,
+            'model_checks': model_checks,
         }
         authority = primary['result'].get('authority') or 'cloud'
         await self.send_monitor_event(device, 'cv_analysis_complete', {
@@ -2479,9 +2547,14 @@ class HardwareMonitor:
             await self._emit_device_waiting_snapshot(device)
             return
 
+        timing = ', '.join(
+            f"{check.get('name') or check.get('modelId')} {int(check.get('processingTime') or 0)} ms"
+            for check in model_checks
+        )
         logger.info(
             f"Modellprüfung {device_ip}: {len(all_detections)} Treffer, "
             f"{'Schuss' if will_shoot else 'nur speichern'}"
+            f"{f' ({timing})' if timing else ''}"
         )
         await self._emit_device_waiting_snapshot(device)
         _, detection_id = await self.save_detection_to_db(
@@ -2494,6 +2567,8 @@ class HardwareMonitor:
             detection_authority=authority,
             esp_parallel=esp_parallel or None,
             scan_photos=scan_photos,
+            model_checks=model_checks,
+            camera=primary_cam,
         )
         if will_shoot and shoot_target:
             await self.trigger_shoot(device, target_bird=shoot_target, detection_id=detection_id)
@@ -2991,6 +3066,8 @@ class HardwareMonitor:
         detection_authority: str = 'cloud',
         esp_parallel: Optional[List[Dict]] = None,
         scan_photos: Optional[List[Dict]] = None,
+        model_checks: Optional[List[Dict]] = None,
+        camera: Optional[Dict] = None,
     ):
         """Save detection to database via API. Returns (target_bird, detection_id)."""
         try:
@@ -3129,6 +3206,9 @@ class HardwareMonitor:
                 "scanPhotos": scan_photos,
                 "detection_authority": detection_authority if detection_authority in ('cloud', 'esp') else 'cloud',
                 "esp_parallel": esp_parallel,
+                "modelChecks": model_checks or cv_result.get('model_checks') or [],
+                "cameraId": (camera or {}).get('id') if isinstance(camera, dict) else None,
+                "cameraName": (camera or {}).get('name') if isinstance(camera, dict) else None,
                 "timestamp": datetime.now().isoformat()
             }
 

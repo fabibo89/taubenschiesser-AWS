@@ -400,7 +400,7 @@ router.get('/detections', authenticateToken, async (req, res) => {
       }
     }
 
-    const listSelect = '_id device processedAt classification_status subjectKind tooFar processingTime detections target_bird birds temperature camera_position model image_info zoom_factor camera_source shotFired shootActive watertank detection_authority esp_parallel fovCalibration preShootPhotos.cameraName preShootPhotos.role scanPhotos.cameraName scanPhotos.role';
+    const listSelect = '_id device processedAt classification_status subjectKind tooFar processingTime detections target_bird birds temperature camera_position model image_info zoom_factor camera_source cameraId cameraName modelChecks shotFired shootActive watertank detection_authority esp_parallel fovCalibration preShootPhotos.cameraName preShootPhotos.role scanPhotos.cameraName scanPhotos.role';
     const [detections, total] = await Promise.all([
       Detection.find(query)
         .select(listSelect)

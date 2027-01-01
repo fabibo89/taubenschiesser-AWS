@@ -40,6 +40,7 @@ import { useSocket } from '../contexts/SocketContext';
 import axios from 'axios';
 import Chart from 'react-apexcharts';
 import { formatWaitChipLine } from '../utils/waitDisplay';
+import { shortModelName } from '../utils/detectionSources';
 
 function deviceHasDetectionModel(device) {
   if (Array.isArray(device?.detectionChecks) && device.detectionChecks.length > 0) return true;
@@ -57,10 +58,58 @@ const SHOOT_MODALITIES = [
   { key: 'flash', label: 'Blitz', color: '#ef6c00', Icon: FlashIcon, enabled: (ts) => !!ts.shootUseFlash },
 ];
 
-function modalityTooltip(label, enabled, armed) {
+function modalityStatus(label, enabled, armed) {
   if (!enabled) return `${label}: aus`;
   if (!armed) return `${label}: an, Gerät ist sicher`;
   return `${label}: aktiv`;
+}
+
+function animalShootState(item, means, deviceOn) {
+  const shoots = item?.reaction === 'save_and_shoot';
+  const wanted = shoots && item.shoot?.[means] === true;
+  if (deviceOn && wanted) return 'an';
+  if (!deviceOn && wanted) return 'aus, Modell an';
+  return 'aus';
+}
+
+/** One block per model, darunter jedes eingetragene Tier. */
+function modalityAudience(device, means, deviceOn) {
+  const checks = Array.isArray(device?.detectionChecksResolved) ? device.detectionChecksResolved : [];
+  const cameras = new Set(checks.map((check) => check.cameraId || check.cameraName).filter(Boolean));
+  return checks.map((check, index) => {
+    const model = shortModelName(check.name, check.modelId);
+    const camera = cameras.size > 1 && check.cameraName ? ` · ${check.cameraName}` : '';
+    const animals = (check.classes || []).map((item) => ({
+      name: item?.name || 'Tier',
+      state: animalShootState(item, means, deviceOn)
+    }));
+    return {
+      key: `${check.modelId || model}-${check.cameraId || index}`,
+      title: `${model}${camera}`,
+      animals
+    };
+  }).filter((group) => group.animals.length);
+}
+
+function modalityTooltip(label, enabled, armed, device, means) {
+  const status = modalityStatus(label, enabled, armed);
+  const groups = modalityAudience(device, means, enabled);
+  if (!groups.length) return status;
+  return (
+    <Box>
+      <Typography variant="caption" display="block">{status}</Typography>
+      {groups.map((group) => (
+        <Box key={group.key} sx={{ mt: 0.5 }}>
+          <Typography variant="caption" display="block" sx={{ fontWeight: 700 }}>{group.title}</Typography>
+          {group.animals.map((animal) => (
+            <Typography key={`${group.key}-${animal.name}`} variant="caption" display="block" sx={{ pl: 1 }}>
+              {animal.name}: {animal.state}
+            </Typography>
+          ))}
+        </Box>
+      ))}
+    </Box>
+  );
 }
 
 function modalityCircleSx(enabled, armed, color) {
@@ -100,9 +149,9 @@ const ShootStatusIcons = ({ device }) => {
       {SHOOT_MODALITIES.map(({ key, label, color, Icon, enabled }) => {
         const on = enabled(ts);
         return (
-          <Tooltip key={key} title={modalityTooltip(label, on, armed)}>
+          <Tooltip key={key} title={modalityTooltip(label, on, armed, device, key)}>
             <Box
-              aria-label={modalityTooltip(label, on, armed)}
+              aria-label={modalityStatus(label, on, armed)}
               sx={{
                 width: 28,
                 height: 28,

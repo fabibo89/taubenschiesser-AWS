@@ -206,18 +206,45 @@ export function formatModelBoxLabel(layer, box, detection) {
 
 function layerRole(detection, run) {
   const name = (run?.model?.name || '').toLowerCase();
-  const isEsp = name.includes('espdet') || name.includes('esp');
   const isYolo = isYolo26ModelName(run?.model?.name);
   if (run?.run_id === 'yolo26m-cloud' && isYolo) {
-    return 'Master · Cloud YOLO26m (Batch Katze)';
+    return 'YOLO26m · Batch Katze';
   }
   if (run?.run_id === 'live') {
-    if (detection?.detection_authority === 'esp' || isEsp) return 'Slave · Live (Authority)';
-    if (isYolo) return 'Master · Live Cloud YOLO26m';
-    return 'Master · Live (Cloud)';
+    return 'Live';
   }
-  if (isYolo) return `Cloud YOLO26m · ${run?.kind || 'replay'}`;
+  if (isYolo) return `YOLO26m · ${run?.kind || 'replay'}`;
+  if (name.includes('espdet') || name.includes('esp')) return `ESP · ${run?.kind || 'replay'}`;
   return `Replay · ${run?.kind || 'replay'}`;
+}
+
+function checkBoxes(check) {
+  return (check?.detections || []).map((det) => ({
+    class: det.class || 'bird',
+    confidence: det.confidence ?? det.score,
+    bbox: det.bbox,
+    reaction: det.reaction,
+    shoot: det.shoot
+  })).filter((box) => box.bbox);
+}
+
+function checksForImage(detection, imageKey) {
+  const checks = Array.isArray(detection?.modelChecks) ? detection.modelChecks : [];
+  if (!checks.length) return [];
+  if (imageKey.startsWith('scan:')) {
+    const idx = Number.parseInt(imageKey.split(':')[1], 10);
+    const cameraId = detection.scanPhotos?.[idx]?.cameraId;
+    if (!cameraId) return [];
+    return checks.filter((check) => check.cameraId === cameraId);
+  }
+  if (!imageKey.startsWith('field:')) return [];
+  const scanIds = new Set((detection.scanPhotos || []).map((photo) => photo?.cameraId).filter(Boolean));
+  const primaryId = detection.cameraId;
+  return checks.filter((check) => {
+    if (primaryId && check.cameraId) return check.cameraId === primaryId;
+    if (check.cameraId && scanIds.has(check.cameraId)) return false;
+    return true;
+  });
 }
 
 /** Model passes with boxes for one selected image key. */
@@ -227,6 +254,36 @@ export function modelLayersForImage(detection, imageKey, sizeHint) {
   const layers = [];
   const imgW = sizeHint?.width || 1024;
   const imgH = sizeHint?.height || 1024;
+
+  const storedChecks = checksForImage(detection, imageKey);
+  if (storedChecks.length && (imageKey.startsWith('field:') ? isInferenceField(detection, imageKey.slice('field:'.length)) : imageKey.startsWith('scan:'))) {
+    storedChecks.forEach((check, index) => {
+      layers.push({
+        layerId: `check:${check.modelId || index}:${check.cameraId || ''}`,
+        modelName: check.name || check.modelId || 'Modell',
+        kind: 'live',
+        role: check.cameraName || 'Live',
+        at: detection.processedAt,
+        processingTime: check.processingTime,
+        error: check.ok === false ? (check.error || 'Lauf fehlgeschlagen') : null,
+        boxes: checkBoxes(check)
+      });
+    });
+    if (imageKey.startsWith('field:')) {
+      (detection.model_runs || []).forEach((run) => {
+        if (!run || run.run_id === 'live' || !runMatchesImage(run, imageKey)) return;
+        layers.push({
+          layerId: `run:${run.run_id}:${run.model?.name || 'model'}`,
+          modelName: run.model?.name || run.run_id || 'Modell',
+          kind: run.kind || 'replay',
+          role: layerRole(detection, run),
+          at: run.at,
+          boxes: Array.isArray(run.boxes) ? run.boxes : []
+        });
+      });
+    }
+    return layers;
+  }
 
   if (imageKey.startsWith('field:')) {
     const field = imageKey.slice('field:'.length);
@@ -263,7 +320,7 @@ export function modelLayersForImage(detection, imageKey, sizeHint) {
           layerId: `esp-parallel:${ep.camera_id || epIdx}`,
           modelName: ep.model || 'espdet',
           kind: 'live',
-          role: parallelOnly ? 'Slave · P4 (parallel)' : 'Slave · P4',
+          role: parallelOnly ? 'ESP' : 'ESP',
           boxes
         });
       });
@@ -286,7 +343,7 @@ export function modelLayersForImage(detection, imageKey, sizeHint) {
         layerId: `scan-cloud-yolo:${idx}`,
         modelName: cy.model?.name || 'YOLO26m-Hardware',
         kind: 'live',
-        role: 'Cloud · Scan-Still (YOLO26m)',
+        role: photo.cameraName || 'Scan',
         at: photo.capturedAt,
         boxes
       });

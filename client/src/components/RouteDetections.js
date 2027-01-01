@@ -29,7 +29,7 @@ import {
 import { ExpandMore as ExpandMoreIcon, ExpandLess as ExpandLessIcon } from '@mui/icons-material';
 import axios from 'axios';
 import { toast } from 'react-toastify';
-import { resolveDetectionSources, detectionSourceLabels } from '../utils/detectionSources';
+import { detectionUsesCloud, detectionUsesEsp, detectionSourceLabels } from '../utils/detectionSources';
 import { normalizeIgnoreZones, hasActiveIgnoreZones, detectionHitsIgnoreZones } from '../utils/ignoreZone';
 import {
   normalizeLaserZone,
@@ -142,17 +142,17 @@ function getDateRange(days) {
   };
 }
 
-/** Filter by Cloud-YOLO (Master) / ESP-P4 (Slave) source chips. Legacy → Master. */
+/** Filter by cloud model / ESP model. Legacy cloud rows count as YOLO. */
 function detectionMatchesSourceFilter(detection, sourceFilter) {
-  const wantMaster = sourceFilter.includes('master');
-  const wantSlave = sourceFilter.includes('slave');
-  if (!wantMaster && !wantSlave) return false;
+  const wantCloud = sourceFilter.includes('master');
+  const wantEsp = sourceFilter.includes('slave');
+  if (!wantCloud && !wantEsp) return false;
 
-  const src = resolveDetectionSources(detection);
-  if (!src.known) return wantMaster;
-
-  if (src.master && wantMaster) return true;
-  if (src.slave && wantSlave) return true;
+  const cloud = detectionUsesCloud(detection);
+  const esp = detectionUsesEsp(detection);
+  if (!cloud && !esp) return wantCloud;
+  if (cloud && wantCloud) return true;
+  if (esp && wantEsp) return true;
   return false;
 }
 
@@ -602,7 +602,7 @@ export default function RouteDetections() {
   const [device, setDevice] = useState(null);
   const [timeRange, setTimeRange] = useState('30');
   const [classificationStatus, setClassificationStatus] = useState('confirmed_pigeon');
-  /** Which Erkennung-Quellen in Liste/Routenbilder: master = Cloud-YOLO, slave = ESP-P4 */
+  /** Which model sources in Liste/Routenbilder: master = Cloud-Modell, slave = ESP-Modell */
   const [sourceFilter, setSourceFilter] = useState(['master', 'slave']);
   const [loading, setLoading] = useState(true);
   const [allDetections, setAllDetections] = useState([]);
@@ -903,16 +903,16 @@ export default function RouteDetections() {
                   if (!next || next.length === 0) return;
                   setSourceFilter(next);
                 }}
-                aria-label="Master/Slave Erkennung filtern"
+                aria-label="Modell der Erkennung filtern"
               >
-                <ToggleButton value="master" aria-label="Master (Cloud-YOLO)">
-                  <Tooltip title="Cloud-YOLO (Master)">
-                    <span>Master</span>
+                <ToggleButton value="master" aria-label="Cloud-Modell">
+                  <Tooltip title="Cloud-Modell, bisher YOLO26m">
+                    <span>YOLO</span>
                   </Tooltip>
                 </ToggleButton>
-                <ToggleButton value="slave" aria-label="Slave (ESP-P4)">
-                  <Tooltip title="ESP-P4 parallel (Slave)">
-                    <span>Slave</span>
+                <ToggleButton value="slave" aria-label="ESP-Modell">
+                  <Tooltip title="ESP-Modell">
+                    <span>ESP</span>
                   </Tooltip>
                 </ToggleButton>
               </ToggleButtonGroup>
@@ -992,7 +992,7 @@ export default function RouteDetections() {
                                     <Chip
                                       size="small"
                                       label={s.label}
-                                      color={s.key === 'master' ? 'primary' : 'secondary'}
+                                      color={s.kind === 'esp' ? 'secondary' : 'primary'}
                                       variant="outlined"
                                     />
                                   </Tooltip>

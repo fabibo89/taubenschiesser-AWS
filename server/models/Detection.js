@@ -63,7 +63,19 @@ const detectionSchema = new mongoose.Schema({
     esp_rot: Number,
     esp_tilt: Number,
     is_target_bird: Boolean,
-    bird_id: String
+    bird_id: String,
+    source_model: String,
+    camera_id: String,
+    reaction: {
+      type: String,
+      enum: ['save', 'save_and_shoot', null]
+    },
+    shoot: {
+      water: Boolean,
+      laser: Boolean,
+      audio: Boolean,
+      flash: Boolean
+    }
   }],
   target_bird: {
     bird_id: String,
@@ -177,7 +189,39 @@ const detectionSchema = new mongoose.Schema({
     type: Date,
     default: Date.now
   },
-  processingTime: Number, // in milliseconds
+  processingTime: Number, // in milliseconds; longest model run when models run in parallel
+  cameraId: String,
+  cameraName: String,
+  /** One entry per model run on a camera still, including empty or failed runs. */
+  modelChecks: [{
+    modelId: String,
+    name: String,
+    runtime: String,
+    cameraId: String,
+    cameraName: String,
+    cameraType: String,
+    ok: { type: Boolean, default: true },
+    error: String,
+    processingTime: Number,
+    detections: [{
+      class: String,
+      confidence: Number,
+      bbox: {
+        x: Number,
+        y: Number,
+        width: Number,
+        height: Number
+      },
+      reaction: String,
+      source_model: String,
+      shoot: {
+        water: Boolean,
+        laser: Boolean,
+        audio: Boolean,
+        flash: Boolean
+      }
+    }]
+  }],
   zoom_factor: {
     type: Number,
     default: 1.0
@@ -300,6 +344,14 @@ const detectionSchema = new mongoose.Schema({
           center_y: Number,
           width: Number,
           height: Number
+        },
+        source_model: String,
+        reaction: String,
+        shoot: {
+          water: Boolean,
+          laser: Boolean,
+          audio: Boolean,
+          flash: Boolean
         }
       }],
       imageInfo: {

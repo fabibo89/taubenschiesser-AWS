@@ -49,6 +49,13 @@ import {
 } from '../utils/reviewStatus';
 import axios from 'axios';
 import { toast } from 'react-toastify';
+import {
+  checkChipKind,
+  detectionModelChecks,
+  formatProcessingSeconds,
+  modelChipProps,
+  shortModelName
+} from '../utils/detectionSources';
 import DetectionDetailDialog, {
   DetectionSourceChips,
   ShootActiveIcons,
@@ -69,17 +76,37 @@ function listObjectChips(row) {
       return {
         key: `yolo-cat-${bird.bird_id || index}`,
         label: pct != null ? `cat YOLO ${pct.toFixed(1)}%` : 'cat YOLO',
-        color: 'info'
+        ...modelChipProps('cloud')
       };
     });
   }
+  const checks = detectionModelChecks(row);
+  if (checks.length) {
+    const chips = [];
+    const cameras = new Set(checks.map((check) => check.cameraId || check.cameraName).filter(Boolean));
+    checks.forEach((check, checkIndex) => {
+      (check.detections || []).forEach((det, index) => {
+        const conf = Number(det.confidence ?? det.score);
+        const pct = Number.isFinite(conf) ? (conf <= 1 ? conf * 100 : conf) : null;
+        const objectLabel = pct != null ? `${det.class || 'bird'} (${pct.toFixed(1)}%)` : `${det.class || 'bird'}`;
+        const camera = cameras.size > 1 && check.cameraName ? ` · ${check.cameraName}` : '';
+        chips.push({
+          key: `check-${check.modelId || checkIndex}-${index}`,
+          label: `${objectLabel}${camera}`,
+          ...modelChipProps(checkChipKind(check))
+        });
+      });
+    });
+    if (chips.length) return chips;
+  }
+  const fallbackKind = row.detection_authority === 'esp' || /esp/i.test(row.model?.name || '') ? 'esp' : 'cloud';
   return (row.detections || []).map((det, index) => {
     const conf = Number(det.confidence);
     const pct = Number.isFinite(conf) ? (conf <= 1 ? conf * 100 : conf) : null;
     return {
       key: `live-${index}`,
       label: pct != null ? `${det.class || 'bird'} (${pct.toFixed(1)}%)` : `${det.class || 'bird'}`,
-      color: 'primary'
+      ...modelChipProps(fallbackKind)
     };
   });
 }
@@ -767,7 +794,7 @@ const Detections = () => {
     {
       field: 'shootActive',
       headerName: 'Schuss',
-      width: 100,
+      width: 120,
       sortable: false,
       renderCell: (params) => (
         <ShootActiveIcons detection={params.row} />
@@ -776,14 +803,14 @@ const Detections = () => {
     {
       field: 'detection_authority',
       headerName: 'Erkennung',
-      width: 140,
+      width: 180,
       sortable: false,
       renderCell: (params) => <DetectionSourceChips detection={params.row} />
     },
     {
       field: 'detections',
       headerName: 'Erkannte Objekte',
-      width: 200,
+      width: 260,
       renderCell: (params) => (
         <Box>
           {listObjectChips(params.row).map((entry) => (
@@ -792,7 +819,7 @@ const Detections = () => {
               label={entry.label}
               size="small"
               color={entry.color}
-              variant="outlined"
+              variant={entry.variant || 'outlined'}
               sx={{ mr: 0.5, mb: 0.5 }}
             />
           ))}
@@ -803,21 +830,41 @@ const Detections = () => {
       field: 'detection_count',
       headerName: 'Anzahl',
       width: 100,
-      renderCell: (params) => (
-        <Typography variant="body2">
-          {params.row.detections?.length || 0}
-        </Typography>
-      )
+      renderCell: (params) => {
+        const checks = detectionModelChecks(params.row);
+        const count = checks.length
+          ? checks.reduce((sum, check) => sum + (check.detections || []).length, 0)
+          : (params.row.detections?.length || 0);
+        return (
+          <Typography variant="body2">
+            {count}
+          </Typography>
+        );
+      }
     },
     {
       field: 'processingTime',
       headerName: 'Verarbeitungszeit',
-      width: 150,
-      renderCell: (params) => (
-        <Typography variant="body2">
-          {params.value != null && params.value !== '' ? `${(Number(params.value) / 1000).toFixed(2)} s` : 'N/A'}
-        </Typography>
-      )
+      width: 180,
+      renderCell: (params) => {
+        const checks = detectionModelChecks(params.row).filter((check) => formatProcessingSeconds(check.processingTime));
+        if (checks.length) {
+          return (
+            <Box>
+              {checks.map((check, index) => (
+                <Typography key={`${check.modelId || index}-time`} variant="body2" sx={{ lineHeight: 1.3 }}>
+                  {shortModelName(check.name, check.modelId)} {formatProcessingSeconds(check.processingTime)}
+                </Typography>
+              ))}
+            </Box>
+          );
+        }
+        return (
+          <Typography variant="body2">
+            {params.value != null && params.value !== '' ? `${(Number(params.value) / 1000).toFixed(2)} s` : 'N/A'}
+          </Typography>
+        );
+      }
     },
     {
       field: 'processedAt',
@@ -1211,7 +1258,8 @@ const Detections = () => {
               columns={columns}
               loading={loading}
               getRowId={(row) => row._id}
-              rowHeight={96}
+              getRowHeight={() => 'auto'}
+              sx={{ '& .MuiDataGrid-cell': { py: 1, alignItems: 'flex-start' } }}
               pageSizeOptions={[10, 20, 50]}
               paginationModel={{
                 page: pagination.page,

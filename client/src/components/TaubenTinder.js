@@ -77,8 +77,8 @@ function DetectionSourceChips({ detection }) {
           <Chip
             size="small"
             label={item.label}
-            color={item.key === 'master' ? 'primary' : 'secondary'}
-            variant={item.key === 'master' ? 'filled' : 'outlined'}
+            color={item.kind === 'esp' ? 'secondary' : 'primary'}
+            variant={item.kind === 'esp' ? 'outlined' : 'filled'}
           />
         </Tooltip>
       ))}

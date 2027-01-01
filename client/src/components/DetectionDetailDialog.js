@@ -30,15 +30,15 @@ import {
   ArrowBack as ArrowBackIcon,
   ArrowForward as ArrowForwardIcon,
   WaterDrop as WaterDropIcon,
-  FlashOn as FlashOnIcon,
+  GpsFixed as LaserIcon,
   VolumeUp as VolumeUpIcon,
-  Flare as FlareIcon,
+  FlashOn as FlashIcon,
   Block as BlockIcon,
   OpenInFull as OpenInFullIcon
 } from '@mui/icons-material';
 import axios from 'axios';
 import { toast } from 'react-toastify';
-import { detectionSourceLabels } from '../utils/detectionSources';
+import { detectionModelChecks, detectionSourceLabels, formatProcessingSeconds, modelChipProps, shootWishLabel } from '../utils/detectionSources';
 import {
   buildDetectionImageOptions,
   countModelTabImages,
@@ -194,8 +194,8 @@ export function DetectionSourceChips({ detection, size = 'small' }) {
           <Chip
             size={size}
             label={item.label}
-            color={item.key === 'master' ? 'primary' : 'secondary'}
-            variant={item.key === 'master' ? 'filled' : 'outlined'}
+            color={modelChipProps(item.kind).color}
+            variant={modelChipProps(item.kind).variant}
           />
         </Tooltip>
       ))}
@@ -270,7 +270,14 @@ function resolveShootActive(detection) {
   return { water: false, laser: false, audio: false, flash: false, known: false };
 }
 
-/** Compact icons for water / laser / audio (or „kein Schuss“). */
+const SHOOT_ICON_COLOR = {
+  water: '#0288d1',
+  laser: '#2e7d32',
+  audio: '#1565c0',
+  flash: '#ef6c00'
+};
+
+/** Same glyphs and colors as the dashboard shoot icons. Only the means fired for this detection. */
 export function ShootActiveIcons({ detection, size = 'small', sx }) {
   const flags = resolveShootActive(detection);
   if (!flags.known) {
@@ -304,24 +311,23 @@ export function ShootActiveIcons({ detection, size = 'small', sx }) {
         <Tooltip title={waterTitle}>
           <WaterDropIcon
             fontSize={fontSize}
-            color={tankEmpty ? 'error' : 'info'}
-            sx={tankEmpty ? { opacity: 0.95 } : undefined}
+            sx={{ color: tankEmpty ? 'error.main' : SHOOT_ICON_COLOR.water }}
           />
         </Tooltip>
       )}
       {flags.laser && (
         <Tooltip title="Laser">
-          <FlashOnIcon fontSize={fontSize} color="success" />
+          <LaserIcon fontSize={fontSize} sx={{ color: SHOOT_ICON_COLOR.laser }} />
         </Tooltip>
       )}
       {flags.audio && (
         <Tooltip title="Audio">
-          <VolumeUpIcon fontSize={fontSize} color="primary" />
+          <VolumeUpIcon fontSize={fontSize} sx={{ color: SHOOT_ICON_COLOR.audio }} />
         </Tooltip>
       )}
       {flags.flash && (
         <Tooltip title="Blitz">
-          <FlareIcon fontSize={fontSize} color="warning" />
+          <FlashIcon fontSize={fontSize} sx={{ color: SHOOT_ICON_COLOR.flash }} />
         </Tooltip>
       )}
     </Box>
@@ -947,7 +953,15 @@ function ModelsTabPanel({ detection, onOpenImage }) {
                   {layer.kind && (
                     <Chip size="small" label={layer.kind} />
                   )}
+                  {formatProcessingSeconds(layer.processingTime) && (
+                    <Chip size="small" variant="outlined" label={formatProcessingSeconds(layer.processingTime)} />
+                  )}
                 </Box>
+                {layer.error && (
+                  <Typography variant="body2" color="error" sx={{ mb: 1 }}>
+                    {layer.error}
+                  </Typography>
+                )}
                 {layer.boxes.length === 0 ? (
                   <Typography variant="body2" color="text.secondary">
                     Keine Boxen.
@@ -963,7 +977,9 @@ function ModelsTabPanel({ detection, onOpenImage }) {
                             size="small"
                             variant="outlined"
                             sx={{ borderColor: color }}
-                            label={parts.single}
+                            label={box.reaction === 'save_and_shoot' && shootWishLabel(box.shoot)
+                              ? `${parts.single} · schießen ${shootWishLabel(box.shoot)}`
+                              : (box.reaction === 'save' ? `${parts.single} · speichern` : parts.single)}
                           />
                         );
                       })}
@@ -1435,10 +1451,25 @@ function DetectionDetailDialog({ open, detectionId, neighborIds, onClose, onDele
                       Zeitstempel: <strong>{new Date(selectedDetection.processedAt).toLocaleString()}</strong>
                     </Typography>
                     <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.35 }}>
-                      Verarbeitungszeit: <strong>{selectedDetection.processingTime != null && selectedDetection.processingTime !== '' ? `${(Number(selectedDetection.processingTime) / 1000).toFixed(2)} s` : 'N/A'}</strong>
+                      Verarbeitungszeit:{' '}
+                      <strong>
+                        {detectionModelChecks(selectedDetection).some((check) => formatProcessingSeconds(check.processingTime))
+                          ? detectionModelChecks(selectedDetection)
+                            .filter((check) => formatProcessingSeconds(check.processingTime))
+                            .map((check) => `${check.name || check.modelId} ${formatProcessingSeconds(check.processingTime)}`)
+                            .join(' · ')
+                          : (selectedDetection.processingTime != null && selectedDetection.processingTime !== ''
+                            ? `${(Number(selectedDetection.processingTime) / 1000).toFixed(2)} s`
+                            : 'N/A')}
+                      </strong>
                     </Typography>
                     <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.35 }}>
-                      Modell: <strong>{selectedDetection.model?.name || 'N/A'}</strong>
+                      Modell:{' '}
+                      <strong>
+                        {detectionModelChecks(selectedDetection).map((check) => check.name || check.modelId).filter(Boolean).join(' · ')
+                          || selectedDetection.model?.name
+                          || 'N/A'}
+                      </strong>
                     </Typography>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mt: 0.5 }}>
                       <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.35 }}>

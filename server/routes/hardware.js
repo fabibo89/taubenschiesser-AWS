@@ -6,6 +6,7 @@ const logger = require('../utils/logger');
 const deviceTelemetryCache = require('../utils/deviceTelemetryCache');
 const { attachLiveBirdLayer } = require('../utils/detectionBirds');
 const { presentDetection, hydrateDetectionImages } = require('../utils/detectionImageStore');
+const { normalizeModelChecks, longestProcessingTime } = require('../utils/modelChecks');
 const router = express.Router();
 
 const cvServiceUrl = process.env.CV_SERVICE_URL || 'http://localhost:8000';
@@ -47,6 +48,12 @@ router.post('/detection', async (req, res) => {
       scanPhotos,
       detection_authority,
       esp_parallel,
+      modelChecks,
+      model_checks,
+      cameraId,
+      camera_id,
+      cameraName,
+      camera_name,
       // Dual camera support
       tapo_original_image,
       tapo_zoomed_image,
@@ -75,16 +82,23 @@ router.post('/detection', async (req, res) => {
     }
 
     const authority = detection_authority === 'esp' ? 'esp' : 'cloud';
-    const modelDisplayName = authority === 'esp'
-      ? (Array.isArray(esp_parallel) && esp_parallel.find((e) => e && e.model)?.model) || 'ESPDet'
-      : await getCvModelName();
+    const storedChecks = normalizeModelChecks(modelChecks || model_checks);
+    const hitCheck = storedChecks.find((check) => check.runtime !== 'esp-p4' && (check.detections || []).length > 0)
+      || storedChecks.find((check) => (check.detections || []).length > 0);
+    const modelDisplayName = hitCheck?.name
+      || (authority === 'esp'
+        ? (Array.isArray(esp_parallel) && esp_parallel.find((e) => e && (e.model || e.name))?.model
+          || esp_parallel.find((e) => e && e.name)?.name)
+          || 'ESPDet'
+        : await getCvModelName());
+    const checkTime = longestProcessingTime(storedChecks);
 
     // Create detection record - support both single and dual camera modes
     const detectionData = {
       device: device._id,
       detections: detections || [],
       processedAt: new Date(timestamp || Date.now()),
-      processingTime: processing_time || 0,
+      processingTime: checkTime || processing_time || 0,
       zoom_factor: zoom_factor || 1.0,
       model: {
         name: `${modelDisplayName}-Hardware`,
@@ -103,6 +117,13 @@ router.post('/detection', async (req, res) => {
     if (esp_parallel != null) {
       detectionData.esp_parallel = esp_parallel;
     }
+    if (storedChecks.length) {
+      detectionData.modelChecks = storedChecks;
+    }
+    const storedCameraId = cameraId || camera_id;
+    const storedCameraName = cameraName || camera_name;
+    if (storedCameraId) detectionData.cameraId = String(storedCameraId);
+    if (storedCameraName) detectionData.cameraName = String(storedCameraName);
 
     const active = shootActive || shoot_active;
     if (active && typeof active === 'object') {
