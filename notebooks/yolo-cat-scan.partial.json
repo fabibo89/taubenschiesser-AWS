@@ -1,0 +1,1603 @@
+{
+  "model": "yolo26m.onnx",
+  "providers": [
+    "CoreMLExecutionProvider",
+    "CPUExecutionProvider"
+  ],
+  "input": [
+    640,
+    640
+  ],
+  "loadAttempts": [],
+  "conf": 0.25,
+  "iou": 0.45,
+  "readOnly": true,
+  "startedAt": "2026-12-18T17:30:20.910786+00:00",
+  "finishedAt": null,
+  "mongoHost": "casahosch:27017",
+  "apiPid": 32312,
+  "detectionsStreamed": 3984,
+  "imagesScanned": 3984,
+  "imagesMissing": 0,
+  "decodeErrors": 0,
+  "inferErrors": 0,
+  "cpuRetries": 901,
+  "catDetections": 29,
+  "catImages": 29,
+  "dbSubjectKindChip": 0,
+  "dbStoredChip": 0,
+  "dbReviewedChip": 0,
+  "yoloOnly": 29,
+  "reviewedChipMissedByYolo": 0,
+  "hits": [
+    {
+      "id": "69b2af0c34f25a355fe5d0d1",
+      "processedAt": "2026-03-12T12:18:19.882000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3225,
+      "bbox": {
+        "x": 180.0,
+        "y": 471.5,
+        "width": 31.9,
+        "height": 57.0
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69c532e405e927f886bf0934",
+      "processedAt": "2026-03-26T13:21:40.178000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.408,
+      "bbox": {
+        "x": 79.9,
+        "y": 320.2,
+        "width": 79.7,
+        "height": 73.2
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69c6a4b305e927f886c6f560",
+      "processedAt": "2026-03-27T15:39:31.194000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.4094,
+      "bbox": {
+        "x": 449.2,
+        "y": 272.2,
+        "width": 45.2,
+        "height": 56.8
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69d3b567d95461fed944a592",
+      "processedAt": "2026-04-06T13:30:15.471000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2542,
+      "bbox": {
+        "x": 485.2,
+        "y": 329.0,
+        "width": 54.2,
+        "height": 27.2
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69dcefe692c3d65d2e3efce7",
+      "processedAt": "2026-04-13T13:30:14.469000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2622,
+      "bbox": {
+        "x": 0.2,
+        "y": 255.8,
+        "width": 49.0,
+        "height": 65.5
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69df49d9ab05c3b9cfcca821",
+      "processedAt": "2026-04-15T08:18:33.479000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.6416,
+      "bbox": {
+        "x": 129.9,
+        "y": 0.4,
+        "width": 117.1,
+        "height": 215.8
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69df67ffab05c3b9cfce1b8c",
+      "processedAt": "2026-04-15T10:27:11.132000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.5186,
+      "bbox": {
+        "x": 0.1,
+        "y": 214.6,
+        "width": 72.8,
+        "height": 71.4
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69e0f0ceab05c3b9cfdaae86",
+      "processedAt": "2026-04-16T14:23:10.663000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3997,
+      "bbox": {
+        "x": 105.0,
+        "y": 124.6,
+        "width": 39.5,
+        "height": 54.1
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69e5d314c080bb377a1b9ccc",
+      "processedAt": "2026-04-20T07:17:40.114000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.8247,
+      "bbox": {
+        "x": 460.0,
+        "y": 184.5,
+        "width": 101.0,
+        "height": 95.5
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69e6403ac080bb377a20ed22",
+      "processedAt": "2026-04-20T15:03:22.492000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.5557,
+      "bbox": {
+        "x": 179.9,
+        "y": 344.0,
+        "width": 66.1,
+        "height": 120.0
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69e6576ec080bb377a22d969",
+      "processedAt": "2026-04-20T16:42:22.545000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.4985,
+      "bbox": {
+        "x": 345.8,
+        "y": 210.6,
+        "width": 51.2,
+        "height": 75.1
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69f0bb2e211137db062b31f8",
+      "processedAt": "2026-04-28T13:50:38.812000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3269,
+      "bbox": {
+        "x": 372.2,
+        "y": 0.1,
+        "width": 82.8,
+        "height": 49.2
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69f5a712211137db0654077e",
+      "processedAt": "2026-05-02T07:26:10.475000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3883,
+      "bbox": {
+        "x": 244.6,
+        "y": 292.7,
+        "width": 72.7,
+        "height": 81.4
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69f6d4fb211137db065cba88",
+      "processedAt": "2026-05-03T04:54:19.820000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3542,
+      "bbox": {
+        "x": 95.2,
+        "y": 166.2,
+        "width": 46.6,
+        "height": 75.6
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69f731917621c33c3a58ff64",
+      "processedAt": "2026-05-03T11:29:20.909000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2845,
+      "bbox": {
+        "x": 145.2,
+        "y": 83.0,
+        "width": 31.9,
+        "height": 49.6
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69fae00d7621c33c3a7c3f63",
+      "processedAt": "2026-05-06T06:30:37.056000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.5718,
+      "bbox": {
+        "x": 315.0,
+        "y": 0.5,
+        "width": 86.0,
+        "height": 76.1
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69fb7f3f7621c33c3a83b6a2",
+      "processedAt": "2026-05-06T17:49:51.067000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.4195,
+      "bbox": {
+        "x": 243.1,
+        "y": 499.7,
+        "width": 64.3,
+        "height": 29.4
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69fc29d27621c33c3a8afbe9",
+      "processedAt": "2026-05-07T05:57:38.735000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.6445,
+      "bbox": {
+        "x": 219.4,
+        "y": 123.1,
+        "width": 48.1,
+        "height": 88.4
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69fdca4c7621c33c3a9178f9",
+      "processedAt": "2026-05-08T11:34:36.304000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3557,
+      "bbox": {
+        "x": 325.0,
+        "y": 85.4,
+        "width": 42.8,
+        "height": 46.9
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69fde1627621c33c3a92938f",
+      "processedAt": "2026-05-08T13:13:06.246000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2529,
+      "bbox": {
+        "x": 181.5,
+        "y": 605.0,
+        "width": 106.0,
+        "height": 34.5
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69fdf7707621c33c3a93a488",
+      "processedAt": "2026-05-08T14:47:11.846000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3496,
+      "bbox": {
+        "x": 203.1,
+        "y": 475.5,
+        "width": 76.4,
+        "height": 118.0
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a0c85c17621c33c3a306bd7",
+      "processedAt": "2026-05-19T15:46:08.972000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2861,
+      "bbox": {
+        "x": 209.1,
+        "y": 532.5,
+        "width": 38.9,
+        "height": 36.5
+      },
+      "catBoxes": 2,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a0ec2857621c33c3a3eb9ce",
+      "processedAt": "2026-05-21T08:29:57.049000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3575,
+      "bbox": {
+        "x": 408.7,
+        "y": 281.2,
+        "width": 52.3,
+        "height": 44.3
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a12f8e67621c33c3a6027ed",
+      "processedAt": "2026-05-24T13:11:01.942000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.4067,
+      "bbox": {
+        "x": 132.6,
+        "y": 381.1,
+        "width": 99.1,
+        "height": 71.3
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a4238992e59ea054a504a5e",
+      "processedAt": "2026-06-29T09:19:21.334000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2651,
+      "bbox": {
+        "x": 327.8,
+        "y": 592.3,
+        "width": 116.4,
+        "height": 47.3
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a434a4f2849d4da2620fa28",
+      "processedAt": "2026-06-30T04:47:11.689000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2566,
+      "bbox": {
+        "x": 308.8,
+        "y": 596.5,
+        "width": 17.2,
+        "height": 43.0
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a440607bb9826d2bbc7e42f",
+      "processedAt": "2026-06-30T18:08:07.934000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.4576,
+      "bbox": {
+        "x": 437.2,
+        "y": 514.8,
+        "width": 95.3,
+        "height": 74.9
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a4555d22849d4da2659fd5c",
+      "processedAt": "2026-07-01T18:00:50.059000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3735,
+      "bbox": {
+        "x": 0.1,
+        "y": -9.8,
+        "width": 20.7,
+        "height": 332.5
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a4681652849d4da2690204d",
+      "processedAt": "2026-07-02T15:19:01.915000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.271,
+      "bbox": {
+        "x": 162.0,
+        "y": 342.5,
+        "width": 343.5,
+        "height": 295.5
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    }
+  ],
+  "error": "casahosch:27017: [Errno 54] Connection reset by peer (configured timeouts: socketTimeoutMS: 300000.0ms, connectTimeoutMS: 15000.0ms)",
+  "top": [
+    {
+      "id": "69e5d314c080bb377a1b9ccc",
+      "processedAt": "2026-04-20T07:17:40.114000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.8247,
+      "bbox": {
+        "x": 460.0,
+        "y": 184.5,
+        "width": 101.0,
+        "height": 95.5
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69fc29d27621c33c3a8afbe9",
+      "processedAt": "2026-05-07T05:57:38.735000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.6445,
+      "bbox": {
+        "x": 219.4,
+        "y": 123.1,
+        "width": 48.1,
+        "height": 88.4
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69df49d9ab05c3b9cfcca821",
+      "processedAt": "2026-04-15T08:18:33.479000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.6416,
+      "bbox": {
+        "x": 129.9,
+        "y": 0.4,
+        "width": 117.1,
+        "height": 215.8
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69fae00d7621c33c3a7c3f63",
+      "processedAt": "2026-05-06T06:30:37.056000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.5718,
+      "bbox": {
+        "x": 315.0,
+        "y": 0.5,
+        "width": 86.0,
+        "height": 76.1
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69e6403ac080bb377a20ed22",
+      "processedAt": "2026-04-20T15:03:22.492000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.5557,
+      "bbox": {
+        "x": 179.9,
+        "y": 344.0,
+        "width": 66.1,
+        "height": 120.0
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69df67ffab05c3b9cfce1b8c",
+      "processedAt": "2026-04-15T10:27:11.132000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.5186,
+      "bbox": {
+        "x": 0.1,
+        "y": 214.6,
+        "width": 72.8,
+        "height": 71.4
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69e6576ec080bb377a22d969",
+      "processedAt": "2026-04-20T16:42:22.545000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.4985,
+      "bbox": {
+        "x": 345.8,
+        "y": 210.6,
+        "width": 51.2,
+        "height": 75.1
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a440607bb9826d2bbc7e42f",
+      "processedAt": "2026-06-30T18:08:07.934000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.4576,
+      "bbox": {
+        "x": 437.2,
+        "y": 514.8,
+        "width": 95.3,
+        "height": 74.9
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69fb7f3f7621c33c3a83b6a2",
+      "processedAt": "2026-05-06T17:49:51.067000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.4195,
+      "bbox": {
+        "x": 243.1,
+        "y": 499.7,
+        "width": 64.3,
+        "height": 29.4
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69c6a4b305e927f886c6f560",
+      "processedAt": "2026-03-27T15:39:31.194000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.4094,
+      "bbox": {
+        "x": 449.2,
+        "y": 272.2,
+        "width": 45.2,
+        "height": 56.8
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69c532e405e927f886bf0934",
+      "processedAt": "2026-03-26T13:21:40.178000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.408,
+      "bbox": {
+        "x": 79.9,
+        "y": 320.2,
+        "width": 79.7,
+        "height": 73.2
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a12f8e67621c33c3a6027ed",
+      "processedAt": "2026-05-24T13:11:01.942000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.4067,
+      "bbox": {
+        "x": 132.6,
+        "y": 381.1,
+        "width": 99.1,
+        "height": 71.3
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69e0f0ceab05c3b9cfdaae86",
+      "processedAt": "2026-04-16T14:23:10.663000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3997,
+      "bbox": {
+        "x": 105.0,
+        "y": 124.6,
+        "width": 39.5,
+        "height": 54.1
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69f5a712211137db0654077e",
+      "processedAt": "2026-05-02T07:26:10.475000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3883,
+      "bbox": {
+        "x": 244.6,
+        "y": 292.7,
+        "width": 72.7,
+        "height": 81.4
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a4555d22849d4da2659fd5c",
+      "processedAt": "2026-07-01T18:00:50.059000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3735,
+      "bbox": {
+        "x": 0.1,
+        "y": -9.8,
+        "width": 20.7,
+        "height": 332.5
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a0ec2857621c33c3a3eb9ce",
+      "processedAt": "2026-05-21T08:29:57.049000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3575,
+      "bbox": {
+        "x": 408.7,
+        "y": 281.2,
+        "width": 52.3,
+        "height": 44.3
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69fdca4c7621c33c3a9178f9",
+      "processedAt": "2026-05-08T11:34:36.304000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3557,
+      "bbox": {
+        "x": 325.0,
+        "y": 85.4,
+        "width": 42.8,
+        "height": 46.9
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69f6d4fb211137db065cba88",
+      "processedAt": "2026-05-03T04:54:19.820000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3542,
+      "bbox": {
+        "x": 95.2,
+        "y": 166.2,
+        "width": 46.6,
+        "height": 75.6
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69fdf7707621c33c3a93a488",
+      "processedAt": "2026-05-08T14:47:11.846000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3496,
+      "bbox": {
+        "x": 203.1,
+        "y": 475.5,
+        "width": 76.4,
+        "height": 118.0
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69f0bb2e211137db062b31f8",
+      "processedAt": "2026-04-28T13:50:38.812000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3269,
+      "bbox": {
+        "x": 372.2,
+        "y": 0.1,
+        "width": 82.8,
+        "height": 49.2
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69b2af0c34f25a355fe5d0d1",
+      "processedAt": "2026-03-12T12:18:19.882000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.3225,
+      "bbox": {
+        "x": 180.0,
+        "y": 471.5,
+        "width": 31.9,
+        "height": 57.0
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a0c85c17621c33c3a306bd7",
+      "processedAt": "2026-05-19T15:46:08.972000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2861,
+      "bbox": {
+        "x": 209.1,
+        "y": 532.5,
+        "width": 38.9,
+        "height": 36.5
+      },
+      "catBoxes": 2,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69f731917621c33c3a58ff64",
+      "processedAt": "2026-05-03T11:29:20.909000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2845,
+      "bbox": {
+        "x": 145.2,
+        "y": 83.0,
+        "width": 31.9,
+        "height": 49.6
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a4681652849d4da2690204d",
+      "processedAt": "2026-07-02T15:19:01.915000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.271,
+      "bbox": {
+        "x": 162.0,
+        "y": 342.5,
+        "width": 343.5,
+        "height": 295.5
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a4238992e59ea054a504a5e",
+      "processedAt": "2026-06-29T09:19:21.334000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2651,
+      "bbox": {
+        "x": 327.8,
+        "y": 592.3,
+        "width": 116.4,
+        "height": 47.3
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69dcefe692c3d65d2e3efce7",
+      "processedAt": "2026-04-13T13:30:14.469000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2622,
+      "bbox": {
+        "x": 0.2,
+        "y": 255.8,
+        "width": 49.0,
+        "height": 65.5
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "6a434a4f2849d4da2620fa28",
+      "processedAt": "2026-06-30T04:47:11.689000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2566,
+      "bbox": {
+        "x": 308.8,
+        "y": 596.5,
+        "width": 17.2,
+        "height": 43.0
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69d3b567d95461fed944a592",
+      "processedAt": "2026-04-06T13:30:15.471000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2542,
+      "bbox": {
+        "x": 485.2,
+        "y": 329.0,
+        "width": 54.2,
+        "height": 27.2
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    },
+    {
+      "id": "69fde1627621c33c3a92938f",
+      "processedAt": "2026-05-08T13:13:06.246000+00:00",
+      "device": "69a19132a0b5725c465a6ca3",
+      "camera": "raspberry-pi",
+      "image": "zoomed_image",
+      "maxCatConfidence": 0.2529,
+      "bbox": {
+        "x": 181.5,
+        "y": 605.0,
+        "width": 106.0,
+        "height": 34.5
+      },
+      "catBoxes": 1,
+      "catImages": 1,
+      "stored": {
+        "subjectKind": "pigeon",
+        "classification_status": "confirmed",
+        "targetClass": "bird",
+        "classes": [
+          "bird"
+        ],
+        "mainReview": "confirmed",
+        "isChip": false,
+        "reviewedChip": false
+      }
+    }
+  ]
+}
